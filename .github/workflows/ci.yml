@@ -30,11 +30,11 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      - name: Run Vitest tests
-        run: npm test
-
       - name: Build production bundle
         run: npm run build
+
+      - name: Run Vitest tests
+        run: npm test
 
       - name: Dry-run CLI test
         run: node dist/index.js init --dry-run --target both --gateway official --fields fullstack --yes
