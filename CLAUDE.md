@@ -28,7 +28,7 @@ Always verify and use these configured tools and skills before writing code or s
 - **Run single test file**: `npx vitest run tests/<file>.test.ts`
 - **Typecheck**: `npm run typecheck` (runs `tsc --noEmit`)
 - **Lint & format**: `npm run lint`
-- **Refresh skill registry via Scrapling**: `npx tsx src/cli/index.ts sync`
+- **Validate bundled skill registry**: `npx tsx src/cli/index.ts sync`
 
 ## 4. Target Marketplaces & Scraping Rules (`Scrapling MCP`)
 
@@ -42,7 +42,7 @@ When populating or refreshing `src/registry/registry.seed.json`, `Harvester-Scra
 
 **Scraping Guardrails**:
 - Extract only verified fields: `id`, `name`, `type` (`skill` | `plugin` | `mcp` | `cli-anything`), `fields` (array of matching field IDs), `repoUrl`, `installCommand`, `description`, `stars`, and `trustScore`.
-- **Zero Fabrication Policy**: Never invent fake repository names, placeholder URLs, or unverified `npx skills add` commands. Every entry in `registry.seed.json` must come from live Scrapling MCP extraction and pass `tests/registry-schema.test.ts`.
+- **Zero Fabrication Policy**: Never invent fake repository names, placeholder URLs, or unverified `npx skills add` commands. Every entry in `registry.seed.json` must come from a verified source and pass `tests/registry.test.ts`.
 
 ## 5. Canonical 13 Professional Fields (`FieldId`)
 
@@ -67,25 +67,24 @@ All CLI flags, wizard prompts, registry entries, and `CLAUDE.md` templates must 
 ## 6. Target Installation & Gateway Routing Rules
 
 ### A. Official Claude Code & Desktop Installation (`src/installers/claude-installer.ts`)
-- **macOS / Linux / WSL**: `curl -fsSL https://claude.ai/install.sh | bash` (or `brew install --cask claude-code` on macOS).
-- **Windows PowerShell**: `irm https://claude.ai/install.ps1 | iex`
-- **Windows CMD**: `curl -fsSL https://claude.ai/install.cmd -o install.cmd && install.cmd && del install.cmd`
-- **Windows WinGet**: `winget install Anthropic.ClaudeCode`
-- Always verify installation after execution by running `claude --version`.
+- **macOS / Linux / WSL**: `curl -fsSL https://claude.ai/install.sh | bash` (or `brew install --cask claude` for macOS Desktop).
+- **Windows PowerShell**: `irm https://claude.ai/install.ps1 | iex` (prefers `pwsh` if installed, else `powershell`).
+- **Windows WinGet (Desktop)**: `winget install Anthropic.Claude --accept-source-agreements --accept-package-agreements`.
+- Skip reinstalling CLI when `claude` is already on `PATH` unless `--force` is passed. Always verify installation by running `claude --version`.
 
 ### B. Official Auth vs. OmniRoute vs. 9router Gateway
-- **`--gateway official`**: Preserves default Anthropic endpoints and guides the user through `claude /login` or `ANTHROPIC_API_KEY` setup.
+- **`--gateway official`**: Removes `ANTHROPIC_BASE_URL` (no-op if absent) so default `/login` OAuth or `ANTHROPIC_API_KEY` endpoints stay active.
 - **`--gateway omniroute`**:
-  1. Installs [OmniRoute](https://www.npmjs.com/package/omniroute) (`npm install -g omniroute`) if not already installed.
+  1. Installs [OmniRoute](https://www.npmjs.com/package/omniroute) (`npm install -g omniroute`).
   2. Installs the official OmniRoute skills:
      - `npx -y skills add diegosouzapw/OmniRoute --skill cli-serve --agent claude-code`
      - `npx -y skills add mayankjain1815-commits/OmniRoute --skill cli-models --agent claude-code`
-  3. Starts/verifies `omniroute serve` daemon health and merges `ANTHROPIC_BASE_URL` (pointing to the local OmniRoute gateway port) into the `"env"` block of `~/.claude/settings.json` without overwriting existing user settings.
-  4. Provides `claude-bench switch-gateway <official|omniroute|9router>` to toggle cleanly at any time.
+  3. Merges `ANTHROPIC_BASE_URL` (`http://127.0.0.1:<port>`, default `4000`) into the `"env"` block of `~/.claude/settings.json` without overwriting existing user settings. Users must start the local `omniroute` daemon and restart Claude Code to apply routing changes.
+  4. Provides `claude-bench switch-gateway <official|omniroute|9router> [-p <port>]` to toggle cleanly at any time.
 - **`--gateway 9router`**:
-  1. Installs [9router](https://9router.com/) (`npm install -g 9router`) if not already installed.
-  2. Merges `ANTHROPIC_BASE_URL` (`http://127.0.0.1:4000`) into `~/.claude/settings.json` without overwriting existing user settings.
-  3. Provides `claude-bench switch-gateway 9router` to activate local 9router gateway routing.
+  1. Installs [9router](https://9router.com/) (`npm install -g 9router`).
+  2. Merges `ANTHROPIC_BASE_URL` (`http://127.0.0.1:<port>`, default `4000`) into `~/.claude/settings.json` without overwriting existing user settings. Users must start the local `9router` daemon and restart Claude Code to apply routing changes.
+  3. Provides `claude-bench switch-gateway 9router [-p <port>]` to activate local 9router gateway routing.
 
 ## 7. Repository Architecture & Module Boundaries
 
@@ -94,24 +93,28 @@ src/
 ├── cli/
 │   ├── index.ts                 # Commander CLI entry point (init, sync, list, add, switch-gateway, doctor, rollback, export, import)
 │   ├── wizard.ts                # Interactive @clack/prompts multi-step setup flow
-│   └── ui.ts                    # Terminal tables, spinners, and diagnostic formatters
+│   └── ui.ts                    # Terminal tables, spinners, boxes, and diagnostic formatters
 ├── core/
-│   ├── os-detector.ts           # OS, shell, package manager, and config path resolution
-│   ├── backup-manager.ts        # Automatic timestamped backups & atomic rollback (~/.claude-bench/backups/)
-│   ├── security-auditor.ts      # Validates SKILL.md and install commands against malicious payloads
-│   └── schema.ts                # Zod schemas for Registry, FieldPreset, MCPServerConfig, and UserProfile
+│   ├── os-detector.ts           # OS, shell, WSL, and config path resolution
+│   ├── backup-manager.ts        # Atomic multi-file snapshots, SHA-256 verification, pruning & rollback (~/.claude-bench/backups/)
+│   ├── security-auditor.ts      # Validates install commands, env keys, and URLs against malicious payloads
+│   ├── profile-manager.ts       # Portable profile export/import and secret sanitization
+│   ├── diagnostics.ts           # Environment, daemon, registry, and JSON config health checks
+│   ├── fs-utils.ts              # Safe JSON parsing, plain-object guards, and atomic writes
+│   └── schema.ts                # Zod schemas for Registry, MCPServerConfig, and UserProfile
 ├── installers/
 │   ├── claude-installer.ts      # Official Claude Code CLI & Claude Desktop installer
-│   ├── omniroute-installer.ts   # OmniRoute gateway installer, daemon manager, and env router
+│   ├── gateway-config.ts        # Shared gateway route validation and injection helper
+│   ├── omniroute-installer.ts   # OmniRoute gateway installer and env router
 │   ├── ninerouter-installer.ts  # 9router gateway installer and env router
-│   ├── skill-installer.ts       # Executes `npx -y skills add ...` and plugin registrations concurrently
-│   ├── cli-anything-installer.ts# Installs HKUDS/CLI-Anything harnesses
-│   └── mcp-merger.ts            # Deep-merges MCP configs into ~/.claude/settings.json, ./.mcp.json, & claude_desktop_config.json
+│   ├── skill-installer.ts       # Executes audited `npx -y skills add ...` concurrently
+│   └── mcp-merger.ts            # Lossless merge into ~/.claude/settings.json, ./.mcp.json, & claude_desktop_config.json
 ├── generators/
-│   └── claude-md-generator.ts   # Composes multi-field CLAUDE.md instructions
+│   └── claude-md-generator.ts   # Marker-based composable multi-field CLAUDE.md merger
 └── registry/
-    ├── registry.seed.json       # Verified offline snapshot of skills, plugins, MCPs, and CLI-Anything tools
-    └── scrapling-sync.ts        # Live Scrapling MCP sync engine for `claude-bench sync`
+    ├── registry.seed.json       # Verified offline snapshot of skills and MCP servers
+    ├── registry-loader.ts       # Safe seed loader with Zod validation
+    └── scrapling-sync.ts        # Scrapling MCP merge helper (not yet wired into `claude-bench sync`)
 ```
 
 ## 8. Non-Negotiable Engineering & Security Guardrails

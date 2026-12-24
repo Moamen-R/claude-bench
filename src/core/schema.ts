@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CLI_VERSION } from '../cli/version.js';
 
 export const CANONICAL_FIELDS = [
   'fullstack',
@@ -53,11 +54,14 @@ export const ScopeModeSchema = z.enum(['global', 'project']);
 export type ScopeMode = z.infer<typeof ScopeModeSchema>;
 
 export const UserProfileSchema = z.object({
-  version: z.string().default('1.0.0'),
+  version: z.string().default(CLI_VERSION),
   target: InstallationTargetSchema,
   gateway: GatewayModeSchema,
+  gatewayPort: z.number().int().min(1).max(65535).optional(),
   fields: z.array(FieldIdSchema).min(1),
   scope: ScopeModeSchema,
+  installedIds: z.array(z.string().min(1)).optional(),
+  mcpServers: z.record(MCPServerConfigSchema).optional(),
   customItems: z.array(z.string()).optional(),
   createdAt: z.string(),
 });

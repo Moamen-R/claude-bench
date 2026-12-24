@@ -9,6 +9,8 @@ import {
   CANONICAL_FIELDS,
 } from '../src/core/schema.js';
 
+import { CLI_VERSION } from '../src/cli/version.js';
+
 describe('Core Schema Validation', () => {
   it('validates all 13 canonical Field IDs', () => {
     expect(CANONICAL_FIELDS).toHaveLength(13);
@@ -68,17 +70,41 @@ describe('Core Schema Validation', () => {
     expect(MCPServerConfigSchema.safeParse(mcpConfig).success).toBe(true);
   });
 
-  it('validates UserProfile schema', () => {
+  it('validates UserProfile schema and defaults version to CLI_VERSION', () => {
     const profile = {
-      version: '1.0.0',
       target: 'both',
       gateway: 'omniroute',
+      gatewayPort: 4100,
       fields: ['fullstack', 'cybersecurity'],
       scope: 'global',
+      installedIds: ['superpowers', 'mcp-semgrep'],
+      mcpServers: {
+        'mcp-semgrep': { command: 'uvx', args: ['semgrep-mcp'] },
+      },
       createdAt: new Date().toISOString(),
     };
     const parsed = UserProfileSchema.safeParse(profile);
     expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.version).toBe(CLI_VERSION);
+      expect(parsed.data.gatewayPort).toBe(4100);
+      expect(parsed.data.installedIds).toEqual(['superpowers', 'mcp-semgrep']);
+      expect(parsed.data.mcpServers?.['mcp-semgrep'].command).toBe('uvx');
+    }
+  });
+
+  it('rejects out-of-range gatewayPort and empty installedIds entries', () => {
+    const base = {
+      target: 'cli',
+      gateway: '9router',
+      fields: ['backend-dev'],
+      scope: 'project',
+      createdAt: new Date().toISOString(),
+    };
+    expect(UserProfileSchema.safeParse({ ...base, gatewayPort: 0 }).success).toBe(false);
+    expect(UserProfileSchema.safeParse({ ...base, gatewayPort: 70000 }).success).toBe(false);
+    expect(UserProfileSchema.safeParse({ ...base, gatewayPort: 4000.5 }).success).toBe(false);
+    expect(UserProfileSchema.safeParse({ ...base, installedIds: [''] }).success).toBe(false);
   });
 
   it('validates gateway modes including 9router', () => {

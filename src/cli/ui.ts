@@ -4,12 +4,19 @@ import type { FieldId } from '../core/schema.js';
 
 /**
  * Claude Brand & Bench TrueColor Palette
- * Automatically degrades gracefully when NO_COLOR or dumb terminals are detected.
+ * Automatically degrades gracefully when NO_COLOR, dumb terminals, or non-TTY pipes are detected.
  */
-const isColorSupported =
-  !process.env.NO_COLOR &&
-  process.env.TERM !== 'dumb' &&
-  (process.stdout.isTTY ?? true);
+export function isAnsiColorSupported(
+  env: NodeJS.ProcessEnv = process.env,
+  isTTY: boolean | undefined = process.stdout.isTTY
+): boolean {
+  if (env.NO_COLOR) return false;
+  if (env.FORCE_COLOR !== undefined) return env.FORCE_COLOR !== '0';
+  if (env.TERM === 'dumb') return false;
+  return Boolean(isTTY);
+}
+
+const isColorSupported = isAnsiColorSupported();
 
 function rgb(r: number, g: number, b: number) {
   return (str: string): string =>
@@ -142,7 +149,7 @@ export function printBanner(version: string = `v${CLI_VERSION}`): void {
   );
 
   const descLine = slate(
-    'Automated Skills · Plugins · MCP Servers · OmniRoute & 9router'
+    'Automated Skills · MCP Servers · OmniRoute & 9router'
   );
 
   const ruleLine =
@@ -271,7 +278,7 @@ export function printSummaryTable(summary: {
     row('Fields', formattedFields),
     row(
       'Installed',
-      `${emerald(pc.bold(String(summary.installedCount)))} ${slate('verified skills, plugins & MCP servers')}`
+      `${emerald(pc.bold(String(summary.installedCount)))} ${slate('verified skills & MCP servers')}`
     ),
   ];
 
@@ -338,4 +345,15 @@ export function printDoctorReport(
     })
   );
   console.log();
+}
+
+/**
+ * Renders an actionable list of planned commands/diffs inside a rounded box (used in --dry-run mode).
+ */
+export function renderPlan(actions: string[], title = 'DRY-RUN EXECUTION PLAN'): string {
+  const lines = actions.length > 0 ? actions : [slate('No changes planned.')];
+  return renderBox(amber(pc.bold(`◆ ${title}`)), lines, {
+    width: 66,
+    borderColor: amber,
+  });
 }

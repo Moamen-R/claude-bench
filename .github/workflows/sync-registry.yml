@@ -1,4 +1,4 @@
-name: Sync Skills Registry
+name: Validate Skills Registry
 
 on:
   schedule:
@@ -7,7 +7,7 @@ on:
 
 jobs:
   sync:
-    name: Sync Marketplace Registry
+    name: Validate Bundled Registry Seed
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,10 +21,15 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Typecheck
+        run: npm run typecheck
+
       - name: Build CLI bundle
         run: npm run build
 
-      - name: Run Registry Sync
+      - name: Verify Bundled Registry (schema & security audit)
+        # Note: `sync` currently validates the bundled registry.seed.json catalog offline
+        # rather than scraping live marketplaces.
         run: node dist/index.js sync
 
       - name: Validate Registry Seed

@@ -1,25 +1,19 @@
 import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { RegistryItem } from '../core/schema.js';
+import { RegistryItemSchema, type RegistryItem } from '../core/schema.js';
 
-export function getRegistryPath(): string {
-  let currentDir = '';
-  try {
-    currentDir = path.dirname(fileURLToPath(import.meta.url));
-  } catch {
-    currentDir = process.cwd();
+export function getRegistryPath(overridePath?: string): string {
+  if (overridePath) {
+    return path.resolve(overridePath);
   }
 
-  const defaultSourcePath = path.resolve(process.cwd(), 'src/registry/registry.seed.json');
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
   const candidates = [
     path.resolve(currentDir, 'registry/registry.seed.json'),
     path.resolve(currentDir, 'registry.seed.json'),
     path.resolve(currentDir, '../registry/registry.seed.json'),
     path.resolve(currentDir, '../src/registry/registry.seed.json'),
-    defaultSourcePath,
-    path.resolve(process.cwd(), 'dist/registry/registry.seed.json'),
-    path.resolve(process.cwd(), 'registry.seed.json'),
   ];
 
   for (const candidate of candidates) {
@@ -28,15 +22,31 @@ export function getRegistryPath(): string {
     }
   }
 
-  return defaultSourcePath;
+  return candidates[0];
 }
 
-export function loadRegistrySeed(): RegistryItem[] {
-  const filePath = getRegistryPath();
+export function loadRegistrySeed(overridePath?: string): RegistryItem[] {
+  const filePath = getRegistryPath(overridePath);
   const raw = readFileSync(filePath, 'utf8');
   const parsed: unknown = JSON.parse(raw);
   if (!Array.isArray(parsed)) {
     throw new Error(`Invalid registry seed at ${filePath}: expected a JSON array.`);
   }
-  return parsed as RegistryItem[];
+
+  const validated: RegistryItem[] = [];
+  for (let i = 0; i < parsed.length; i++) {
+    const result = RegistryItemSchema.safeParse(parsed[i]);
+    if (!result.success) {
+      const id =
+        typeof parsed[i] === 'object' && parsed[i] !== null && 'id' in parsed[i]
+          ? String((parsed[i] as { id: unknown }).id)
+          : `index ${i}`;
+      throw new Error(
+        `Invalid registry item (${id}) in ${filePath}: ${result.error.errors.map((e) => e.message).join('; ')}`
+      );
+    }
+    validated.push(result.data);
+  }
+
+  return validated;
 }

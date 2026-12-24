@@ -15,7 +15,7 @@ export interface ConfigPaths {
 
 export class OSDetector {
   getPlatform(): PlatformType {
-    if (process.platform === 'linux' && Boolean(process.env.WSL_DISTRO_NAME)) {
+    if (process.platform === 'linux' && Boolean(process.env.WSL_DISTRO_NAME?.trim())) {
       return 'wsl';
     }
     return process.platform as PlatformType;
@@ -38,7 +38,7 @@ export class OSDetector {
   }
 
   detectShell(): ShellType {
-    const shellEnv = process.env.SHELL || process.env.COMSPEC || '';
+    const shellEnv = (process.env.SHELL || process.env.COMSPEC || '').toLowerCase();
     if (shellEnv.includes('zsh')) return 'zsh';
     if (shellEnv.includes('bash')) return 'bash';
     if (shellEnv.includes('powershell') || shellEnv.includes('pwsh') || process.env.PSModulePath) {

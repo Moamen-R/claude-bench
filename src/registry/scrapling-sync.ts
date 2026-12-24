@@ -34,7 +34,23 @@ export class ScraplingSyncEngine {
     if (!Array.isArray(parsed)) {
       throw new Error(`Invalid registry seed at ${this.seedFilePath}: expected a JSON array.`);
     }
-    return parsed as RegistryItem[];
+
+    const validated: RegistryItem[] = [];
+    for (let i = 0; i < parsed.length; i++) {
+      const result = RegistryItemSchema.safeParse(parsed[i]);
+      if (!result.success) {
+        const id =
+          typeof parsed[i] === 'object' && parsed[i] !== null && 'id' in parsed[i]
+            ? String((parsed[i] as { id: unknown }).id)
+            : `index ${i}`;
+        throw new Error(
+          `Invalid registry item (${id}) in ${this.seedFilePath}: ${result.error.errors.map((e) => e.message).join('; ')}`
+        );
+      }
+      validated.push(result.data);
+    }
+
+    return validated;
   }
 
   async mergeIncoming(incomingItems: RegistryItem[]): Promise<SyncResult> {

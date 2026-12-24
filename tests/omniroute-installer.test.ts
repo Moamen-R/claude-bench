@@ -101,4 +101,48 @@ describe('OmniRouteInstaller', () => {
     const snapshots = await backupManager.listSnapshots();
     expect(snapshots).toHaveLength(1);
   });
+
+  it('rejects non-object settings.env without wiping it', async () => {
+    await fs.writeFile(settingsFile, JSON.stringify({ env: ['bad'] }), 'utf8');
+    const installer = new OmniRouteInstaller(settingsFile);
+    const result = await installer.configureGatewayRoute('omniroute', 4000, false);
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('expected "env" to be an object');
+    expect(JSON.parse(await fs.readFile(settingsFile, 'utf8')).env).toEqual(['bad']);
+  });
+
+  it('skips creating or writing settings.json for official mode no-op and duplicate route', async () => {
+    const { BackupManager } = await import('../src/core/backup-manager.js');
+    const backupManager = new BackupManager(path.join(tempBaseDir, 'backups'));
+    const missingSettings = path.join(tempBaseDir, 'missing-settings.json');
+    const installerMissing = new OmniRouteInstaller(missingSettings, backupManager);
+
+    const noopMissing = await installerMissing.configureGatewayRoute('official', undefined, false);
+    expect(noopMissing.success).toBe(true);
+    expect(noopMissing.changed).toBe(false);
+    await expect(fs.access(missingSettings)).rejects.toThrow();
+
+    const installer = new OmniRouteInstaller(settingsFile, backupManager);
+    const noopExisting = await installer.configureGatewayRoute('official', undefined, false);
+    expect(noopExisting.success).toBe(true);
+    expect(noopExisting.changed).toBe(false);
+    expect(await backupManager.listSnapshots()).toHaveLength(0);
+
+    await installer.configureGatewayRoute('omniroute', 4000, false);
+    expect(await backupManager.listSnapshots()).toHaveLength(1);
+    const repeat = await installer.configureGatewayRoute('omniroute', 4000, false);
+    expect(repeat.success).toBe(true);
+    expect(repeat.changed).toBe(false);
+    expect(await backupManager.listSnapshots()).toHaveLength(1);
+  });
+
+  it('writes settings.json with mode 0o600 on POSIX', async () => {
+    const installer = new OmniRouteInstaller(settingsFile);
+    const result = await installer.configureGatewayRoute('omniroute', 4000, false);
+    expect(result.success).toBe(true);
+    if (process.platform !== 'win32') {
+      const stat = await fs.stat(settingsFile);
+      expect(stat.mode & 0o777).toBe(0o600);
+    }
+  });
 });

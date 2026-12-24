@@ -11,9 +11,9 @@ Thank you for contributing to `claude-bench`! We welcome contributions from the 
    npm install
    ```
 
-2. **Run tests**:
+2. **Run typecheck and tests**:
    ```bash
-   npm test
+   npm run typecheck && npm test
    ```
 
 3. **Build the CLI**:
@@ -31,11 +31,11 @@ Thank you for contributing to `claude-bench`! We welcome contributions from the 
 ## Adding Skills to the Registry
 
 Every item in `src/registry/registry.seed.json` must conform to `RegistryItemSchema`:
+- Must reference a real, verified repository (no placeholder organizations or fabricated URLs).
 - Must have valid `id`, `name`, `type`, `fields`, `repoUrl`, `installCommand`, `description`, `stars`, and `trustScore`.
-- Must pass `SecurityAuditor` checks (no unquoted shell metacharacters, valid HTTPS repository URL).
-- Run `npm test` to verify your changes pass the test suite before opening a PR.
+- Must pass `SecurityAuditor` checks (no shell metacharacters, redirections, unsafe flags, or dangerous env keys; valid HTTPS repository URL without credentials).
+- Run `npm test` (including `tests/registry.test.ts`) to verify your changes before opening a PR.
 
 ## Code Quality & Architecture
 
-- We use [Graphify](https://github.com/graphify) to maintain the AST knowledge graph: run `graphify update .` after modifying source files.
 - We use [OpenCode Review](https://github.com/alibaba/open-code-review) (`ocr review`) to audit changes for security and maintainability.

@@ -1,4 +1,4 @@
-import { BackupManager } from '../core/backup-manager.js';
+import { BackupManager, type BackupSession } from '../core/backup-manager.js';
 import {
   formatErrorMessage,
   isPlainObject,
@@ -12,6 +12,7 @@ export const DEFAULT_GATEWAY_PORT = 4000;
 export interface GatewaySetupOptions {
   port?: number;
   dryRun?: boolean;
+  backupSession?: BackupSession;
 }
 
 export interface GatewaySetupResult {
@@ -20,6 +21,7 @@ export interface GatewaySetupResult {
   commandsExecuted: string[];
   dryRun: boolean;
   daemonUrl?: string;
+  changed?: boolean;
   error?: string;
 }
 
@@ -41,6 +43,7 @@ export function buildGatewayUrl(port: number): string {
 export async function applyGatewayRoute(params: {
   settingsFilePath: string;
   backupManager: BackupManager;
+  backupSession?: BackupSession;
   mode: GatewayMode;
   activeMode: Exclude<GatewayMode, 'official'>;
   port?: number;
@@ -49,6 +52,7 @@ export async function applyGatewayRoute(params: {
   const {
     settingsFilePath,
     backupManager,
+    backupSession,
     mode,
     activeMode,
     port = DEFAULT_GATEWAY_PORT,
@@ -89,17 +93,54 @@ export async function applyGatewayRoute(params: {
     }
 
     const settings = existing.data;
-    const env = isPlainObject(settings.env) ? settings.env : {};
-    settings.env = env;
-
-    if (isProxyMode) {
-      env.ANTHROPIC_BASE_URL = buildGatewayUrl(port);
-    } else {
-      delete env.ANTHROPIC_BASE_URL;
+    if (settings.env !== undefined && !isPlainObject(settings.env)) {
+      return {
+        success: false,
+        gateway: mode,
+        commandsExecuted: [],
+        dryRun: false,
+        error: `Invalid settings JSON shape at ${settingsFilePath}: expected "env" to be an object`,
+      };
     }
 
-    await backupManager.createBackup(settingsFilePath);
-    await writeJsonAtomic(settingsFilePath, settings);
+    const env = isPlainObject(settings.env) ? settings.env : {};
+    const hasBaseUrl = Object.prototype.hasOwnProperty.call(env, 'ANTHROPIC_BASE_URL');
+
+    if (!isProxyMode) {
+      // Official mode is a no-op when settings.json doesn't exist or ANTHROPIC_BASE_URL is already absent.
+      if (!existing.exists || !hasBaseUrl) {
+        return {
+          success: true,
+          gateway: mode,
+          commandsExecuted: [],
+          dryRun: false,
+          changed: false,
+        };
+      }
+      delete env.ANTHROPIC_BASE_URL;
+      settings.env = env;
+    } else {
+      const targetUrl = buildGatewayUrl(port);
+      if (hasBaseUrl && env.ANTHROPIC_BASE_URL === targetUrl) {
+        return {
+          success: true,
+          gateway: mode,
+          commandsExecuted: [],
+          dryRun: false,
+          daemonUrl: targetUrl,
+          changed: false,
+        };
+      }
+      env.ANTHROPIC_BASE_URL = targetUrl;
+      settings.env = env;
+    }
+
+    if (backupSession) {
+      await backupSession.add(settingsFilePath);
+    } else {
+      await backupManager.createBackup(settingsFilePath);
+    }
+    await writeJsonAtomic(settingsFilePath, settings, { mode: 0o600 });
 
     return {
       success: true,
@@ -107,6 +148,7 @@ export async function applyGatewayRoute(params: {
       commandsExecuted: [],
       dryRun: false,
       daemonUrl,
+      changed: true,
     };
   } catch (err: unknown) {
     return {

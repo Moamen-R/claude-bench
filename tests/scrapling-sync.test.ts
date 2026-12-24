@@ -89,4 +89,11 @@ describe('ScraplingSyncEngine', () => {
     await expect(engine.loadExisting()).rejects.toThrow();
     expect(await fs.readFile(tempSeedPath, 'utf8')).toBe('{ corrupted');
   });
+
+  it('throws on schema-invalid existing items instead of blind casting', async () => {
+    await fs.writeFile(tempSeedPath, JSON.stringify([{ id: 'bad-only-id' }]), 'utf8');
+    const engine = new ScraplingSyncEngine(tempSeedPath);
+
+    await expect(engine.loadExisting()).rejects.toThrow('Invalid registry item');
+  });
 });

@@ -65,6 +65,56 @@ function isSkillsCliInvocation(binary: string, args: readonly string[]): boolean
   return false;
 }
 
+function tokenizeCommand(input: string): string[] {
+  const tokens: string[] = [];
+  let current = '';
+  let inSingle = false;
+  let inDouble = false;
+  let hasToken = false;
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+
+    if (ch === '\\' && !inSingle && i + 1 < input.length) {
+      current += input[++i];
+      hasToken = true;
+      continue;
+    }
+
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      hasToken = true;
+      continue;
+    }
+
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      hasToken = true;
+      continue;
+    }
+
+    if (/\s/.test(ch) && !inSingle && !inDouble) {
+      if (hasToken) {
+        tokens.push(current);
+        current = '';
+        hasToken = false;
+      }
+      continue;
+    }
+
+    current += ch;
+    hasToken = true;
+  }
+
+  if (hasToken) {
+    tokens.push(current);
+  }
+
+  return tokens;
+}
+
+const SCOPE_FLAGS = new Set(['-g', '--global', '-p', '--project']);
+
 export class SkillInstaller {
   constructor(
     private readonly auditor: SecurityAuditor = new SecurityAuditor(),
@@ -88,14 +138,19 @@ export class SkillInstaller {
 
   isSkillCached(item: RegistryItem, skillsDir: string): boolean {
     const skillName = this.extractSkillName(item);
+    const resolvedSkillsDir = path.resolve(skillsDir);
     const candidates = [
-      path.join(skillsDir, skillName),
-      path.join(skillsDir, item.id),
+      path.join(resolvedSkillsDir, skillName),
+      path.join(resolvedSkillsDir, item.id),
     ];
 
     for (const targetPath of candidates) {
+      const resolvedTarget = path.resolve(targetPath);
+      if (!resolvedTarget.startsWith(resolvedSkillsDir + path.sep)) {
+        continue;
+      }
       try {
-        if (fs.statSync(targetPath).isDirectory() && fs.readdirSync(targetPath).length > 0) {
+        if (fs.statSync(resolvedTarget).isDirectory() && fs.readdirSync(resolvedTarget).length > 0) {
           return true;
         }
       } catch {
@@ -109,17 +164,18 @@ export class SkillInstaller {
     item: RegistryItem,
     options: SkillInstallOptions = {}
   ): { binary: string; args: string[] } {
-    const [binary, ...args] = item.installCommand.trim().split(/\s+/);
+    const tokens = tokenizeCommand(item.installCommand.trim());
+    const binary = tokens[0] ?? '';
+    let args = tokens.slice(1);
 
     if (isSkillsCliInvocation(binary, args)) {
       if (!args.includes('-y') && !args.includes('--yes')) {
         args.push('-y');
       }
 
-      if (options.scope === 'global' && !args.includes('-g') && !args.includes('--global')) {
-        args.push('-g');
-      } else if (options.scope === 'project' && !args.includes('-p') && !args.includes('--project')) {
-        args.push('-p');
+      if (options.scope === 'global' || options.scope === 'project') {
+        args = args.filter((arg) => !SCOPE_FLAGS.has(arg));
+        args.push(options.scope === 'global' ? '-g' : '-p');
       }
     }
 

@@ -11,7 +11,23 @@ export function formatErrorMessage(err: unknown): string {
 }
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+const DANGEROUS_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function isSafeRecordKey(key: string): boolean {
+  return !DANGEROUS_RECORD_KEYS.has(key);
+}
+
+export interface WriteFileOptions {
+  mode?: number;
+  preserveMode?: boolean;
+  encoding?: BufferEncoding;
 }
 
 export type JsonReadResult =
@@ -64,12 +80,31 @@ export async function readJsonObject(filePath: string, label = 'JSON'): Promise<
 
 /**
  * Writes content atomically by staging to a sibling temp file and renaming into place.
+ * Preserves the target file's existing permissions unless an explicit mode is provided,
+ * and falls back to copy + unlink when rename crosses filesystems (EXDEV).
  */
 export async function writeFileAtomic(
   targetPath: string,
   content: string | Uint8Array,
-  encoding?: BufferEncoding
+  encodingOrOptions?: BufferEncoding | WriteFileOptions
 ): Promise<void> {
+  const opts: WriteFileOptions =
+    typeof encodingOrOptions === 'string'
+      ? { encoding: encodingOrOptions }
+      : (encodingOrOptions ?? {});
+  const encoding = opts.encoding ?? 'utf8';
+  const preserveMode = opts.preserveMode !== false;
+
+  let resolvedMode: number | undefined = opts.mode;
+  if (resolvedMode === undefined && preserveMode) {
+    try {
+      const stat = await fs.stat(targetPath);
+      resolvedMode = stat.mode & 0o777;
+    } catch {
+      // Target file does not exist yet or cannot be stat'd; use default umask.
+    }
+  }
+
   const dir = path.dirname(targetPath);
   await fs.mkdir(dir, { recursive: true });
 
@@ -78,17 +113,45 @@ export async function writeFileAtomic(
 
   try {
     if (typeof content === 'string') {
-      await fs.writeFile(tempPath, content, encoding ?? 'utf8');
+      await fs.writeFile(
+        tempPath,
+        content,
+        resolvedMode !== undefined ? { encoding, mode: resolvedMode } : { encoding }
+      );
     } else {
-      await fs.writeFile(tempPath, content);
+      await fs.writeFile(tempPath, content, resolvedMode !== undefined ? { mode: resolvedMode } : undefined);
     }
-    await fs.rename(tempPath, targetPath);
+
+    if (resolvedMode !== undefined) {
+      await fs.chmod(tempPath, resolvedMode).catch(() => undefined);
+    }
+
+    try {
+      await fs.rename(tempPath, targetPath);
+    } catch (err: unknown) {
+      if (isErrnoException(err) && err.code === 'EXDEV') {
+        await fs.copyFile(tempPath, targetPath);
+        if (resolvedMode !== undefined) {
+          await fs.chmod(targetPath, resolvedMode).catch(() => undefined);
+        }
+        await fs.rm(tempPath, { force: true }).catch(() => undefined);
+        return;
+      }
+      throw err;
+    }
   } catch (err) {
     await fs.rm(tempPath, { force: true }).catch(() => undefined);
     throw err;
   }
 }
 
-export async function writeJsonAtomic(targetPath: string, data: unknown): Promise<void> {
-  await writeFileAtomic(targetPath, JSON.stringify(data, null, 2), 'utf8');
+export async function writeJsonAtomic(
+  targetPath: string,
+  data: unknown,
+  options?: Omit<WriteFileOptions, 'encoding'>
+): Promise<void> {
+  await writeFileAtomic(targetPath, JSON.stringify(data, null, 2), {
+    ...options,
+    encoding: 'utf8',
+  });
 }

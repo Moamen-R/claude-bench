@@ -1,7 +1,7 @@
 import path from 'node:path';
 import os from 'node:os';
 import { execa } from 'execa';
-import { BackupManager } from '../core/backup-manager.js';
+import { BackupManager, type BackupSession } from '../core/backup-manager.js';
 import { formatErrorMessage } from '../core/fs-utils.js';
 import type { GatewayMode } from '../core/schema.js';
 import {
@@ -27,7 +27,7 @@ export class NineRouterInstaller {
   }
 
   async setup(options: NineRouterSetupOptions = {}): Promise<NineRouterSetupResult> {
-    const { port = DEFAULT_GATEWAY_PORT, dryRun = false } = options;
+    const { port = DEFAULT_GATEWAY_PORT, dryRun = false, backupSession } = options;
     const commandsExecuted: string[] = [];
 
     try {
@@ -38,7 +38,7 @@ export class NineRouterInstaller {
         await execa('npm', ['install', '-g', '9router'], { shell: false });
       }
 
-      const routeResult = await this.configureGatewayRoute('9router', port, dryRun);
+      const routeResult = await this.configureGatewayRoute('9router', port, dryRun, backupSession);
       if (!routeResult.success) {
         return {
           success: false,
@@ -55,6 +55,7 @@ export class NineRouterInstaller {
         commandsExecuted: [...commandsExecuted, ...routeResult.commandsExecuted],
         dryRun,
         daemonUrl: routeResult.daemonUrl,
+        changed: routeResult.changed,
       };
     } catch (err: unknown) {
       return {
@@ -70,11 +71,13 @@ export class NineRouterInstaller {
   async configureGatewayRoute(
     mode: GatewayMode,
     port = DEFAULT_GATEWAY_PORT,
-    dryRun = false
+    dryRun = false,
+    backupSession?: BackupSession
   ): Promise<NineRouterSetupResult> {
     return applyGatewayRoute({
       settingsFilePath: this.settingsFilePath,
       backupManager: this.backupManager,
+      backupSession,
       mode,
       activeMode: '9router',
       port,

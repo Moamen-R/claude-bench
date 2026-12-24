@@ -1,6 +1,10 @@
-import { writeFileAtomic } from '../core/fs-utils.js';
+import fs from 'node:fs/promises';
+import { isErrnoException, writeFileAtomic } from '../core/fs-utils.js';
 import type { FieldId } from '../core/schema.js';
-import { BackupManager } from '../core/backup-manager.js';
+import { BackupManager, type BackupSession } from '../core/backup-manager.js';
+
+export const CLAUDE_MD_START_MARKER = '<!-- claude-bench:start -->';
+export const CLAUDE_MD_END_MARKER = '<!-- claude-bench:end -->';
 
 const DOMAIN_BLUEPRINTS: Record<FieldId, { title: string; body: string }> = {
   fullstack: {
@@ -69,7 +73,7 @@ const DOMAIN_BLUEPRINTS: Record<FieldId, { title: string; body: string }> = {
     title: 'Software Engineer & Architecture Guidelines',
     body: `- **Discipline**: Follow Red-Green-Refactor TDD using Vitest.
 - **Architecture**: Enforce clean boundaries and Domain-Driven Design (DDD).
-- **Code Reviews**: Verify all diffs with OpenCode Review MCP before merging.`,
+- **Code Reviews**: Verify all diffs with OpenCode Review CLI/skills before merging.`,
   },
   'data-engineering': {
     title: 'Data Analyst & Engineering Guidelines',
@@ -87,10 +91,24 @@ const DOMAIN_BLUEPRINTS: Record<FieldId, { title: string; body: string }> = {
   },
 };
 
+export interface ClaudeMdWriteOptions {
+  backupSession?: BackupSession;
+  replace?: boolean;
+}
+
+export interface ClaudeMdWriteResult {
+  success: boolean;
+  path: string;
+  dryRun: boolean;
+  content?: string;
+  changed?: boolean;
+}
+
 export class ClaudeMdGenerator {
   constructor(private readonly backupManager: BackupManager = new BackupManager()) {}
 
-  generate(fields: FieldId[]): string {
+  generate(fields: FieldId[], options: { eol?: '\n' | '\r\n' } = {}): string {
+    const eol = options.eol ?? '\n';
     const uniqueFields = Array.from(new Set(fields));
     const activeBlueprints = uniqueFields
       .filter((field) => DOMAIN_BLUEPRINTS[field])
@@ -100,34 +118,88 @@ export class ClaudeMdGenerator {
       })
       .join('\n\n');
 
-    return `# CLAUDE.md — Autonomous Agent Directives
+    const lines = [
+      CLAUDE_MD_START_MARKER,
+      '# CLAUDE.md — Autonomous Agent Directives',
+      '',
+      '## 1. Operating Doctrine',
+      '- **Minimal Viable Diff**: Write the smallest complete change that solves the issue cleanly.',
+      '- **Evidence-First**: Ground every claim in concrete code references `file_path:line_number`.',
+      '- **Zero Command Injection**: Never execute arbitrary shell strings without argument arrays.',
+      '- **Continuous Quality**: Run automated unit and integration tests after every task.',
+    ];
 
-## 1. Operating Doctrine
-- **Minimal Viable Diff**: Write the smallest complete change that solves the issue cleanly.
-- **Evidence-First**: Ground every claim in concrete code references \`file_path:line_number\`.
-- **Zero Command Injection**: Never execute arbitrary shell strings without argument arrays.
-- **Continuous Quality**: Run automated unit and integration tests after every task.
+    if (activeBlueprints.length > 0) {
+      lines.push('', '## 2. Active Domain Blueprints', '', activeBlueprints);
+    }
 
-## 2. Active Domain Blueprints
+    lines.push(CLAUDE_MD_END_MARKER);
+    return lines.join('\n').replace(/\r?\n/g, eol) + eol;
+  }
 
-${activeBlueprints}
-`;
+  mergeContent(existing: string | null, fields: FieldId[]): string {
+    if (!existing || existing.trim().length === 0) {
+      const eol: '\n' | '\r\n' = existing && /\r\n/.test(existing) ? '\r\n' : '\n';
+      return this.generate(fields, { eol });
+    }
+
+    const eol: '\n' | '\r\n' = /\r\n/.test(existing) ? '\r\n' : '\n';
+    const managedBlock = this.generate(fields, { eol }).trimEnd();
+
+    const startIdx = existing.indexOf(CLAUDE_MD_START_MARKER);
+    const endIdx = existing.indexOf(CLAUDE_MD_END_MARKER);
+
+    if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
+      const before = existing.slice(0, startIdx);
+      const after = existing.slice(endIdx + CLAUDE_MD_END_MARKER.length);
+      return `${before}${managedBlock}${after}`;
+    }
+
+    // Existing file has no valid managed markers; preserve user prose and append cleanly.
+    const separator = existing.endsWith(`${eol}${eol}`)
+      ? ''
+      : existing.endsWith(eol)
+        ? eol
+        : `${eol}${eol}`;
+    return `${existing}${separator}${managedBlock}${eol}`;
   }
 
   async writeToFile(
     targetPath: string,
     fields: FieldId[],
-    dryRun = false
-  ): Promise<{ success: boolean; path: string; dryRun: boolean }> {
-    const content = this.generate(fields);
-
-    if (dryRun) {
-      return { success: true, path: targetPath, dryRun: true };
+    dryRun = false,
+    options: ClaudeMdWriteOptions = {}
+  ): Promise<ClaudeMdWriteResult> {
+    let existing: string | null = null;
+    try {
+      existing = await fs.readFile(targetPath, 'utf8');
+    } catch (err: unknown) {
+      if (!(isErrnoException(err) && err.code === 'ENOENT')) {
+        throw err;
+      }
     }
 
-    await this.backupManager.createBackup(targetPath);
+    const eol: '\n' | '\r\n' = existing && /\r\n/.test(existing) ? '\r\n' : '\n';
+    const content = options.replace
+      ? this.generate(fields, { eol })
+      : this.mergeContent(existing, fields);
+    const changed = existing !== content;
+
+    if (dryRun) {
+      return { success: true, path: targetPath, dryRun: true, content, changed };
+    }
+
+    if (!changed) {
+      return { success: true, path: targetPath, dryRun: false, content, changed: false };
+    }
+
+    if (options.backupSession) {
+      await options.backupSession.add(targetPath);
+    } else {
+      await this.backupManager.createBackup(targetPath);
+    }
     await writeFileAtomic(targetPath, content, 'utf8');
 
-    return { success: true, path: targetPath, dryRun: false };
+    return { success: true, path: targetPath, dryRun: false, content, changed: true };
   }
 }

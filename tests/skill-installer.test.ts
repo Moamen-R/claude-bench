@@ -214,4 +214,62 @@ describe('SkillInstaller', () => {
     const built = installer.buildInstallArgs(otherItem, { scope: 'global' });
     expect(built.args).not.toContain('-g');
   });
+
+  it('replaces conflicting scope flags instead of appending both', () => {
+    const conflictingItem: RegistryItem = {
+      id: 'conflict-scope',
+      name: 'Conflict Scope',
+      type: 'skill',
+      fields: ['fullstack'],
+      repoUrl: 'https://github.com/foo/bar',
+      installCommand: 'npx -y skills add foo/bar --skill bar -p --project',
+      description: 'Test conflicting scope replacement',
+      stars: 10,
+      trustScore: 90,
+    };
+    const globalBuilt = installer.buildInstallArgs(conflictingItem, { scope: 'global' });
+    expect(globalBuilt.args).toContain('-g');
+    expect(globalBuilt.args).not.toContain('-p');
+    expect(globalBuilt.args).not.toContain('--project');
+  });
+
+  it('handles quoted arguments cleanly in buildInstallArgs', () => {
+    const quotedItem: RegistryItem = {
+      id: 'quoted-item',
+      name: 'Quoted Item',
+      type: 'skill',
+      fields: ['fullstack'],
+      repoUrl: 'https://github.com/foo/bar',
+      installCommand: 'npx -y skills add foo/bar --skill "my skill name" --agent claude-code',
+      description: 'Quoted arg tokenization test',
+      stars: 10,
+      trustScore: 90,
+    };
+    const built = installer.buildInstallArgs(quotedItem, { scope: 'project' });
+    expect(built.args).toContain('my skill name');
+    expect(built.args).toContain('-p');
+  });
+
+  it('blocks path traversal outside skillsDir in isSkillCached', () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-bench-traverse-'));
+    const skillsDir = path.join(tempDir, 'skills');
+    const outsideDir = path.join(tempDir, 'outside');
+    fs.mkdirSync(skillsDir, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'nope');
+
+    const traversalItem: RegistryItem = {
+      id: '../outside',
+      name: 'Traversal Test',
+      type: 'skill',
+      fields: ['fullstack'],
+      repoUrl: 'https://github.com/foo/bar',
+      installCommand: 'npx -y skills add foo/bar --skill ../outside --agent claude-code',
+      description: 'Should not probe outside skillsDir',
+      stars: 1,
+      trustScore: 90,
+    };
+    expect(installer.isSkillCached(traversalItem, skillsDir)).toBe(false);
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
 });

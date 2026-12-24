@@ -11,6 +11,8 @@ import {
   printStepHeader,
   printDoctorReport,
   formatProgressBar,
+  isAnsiColorSupported,
+  renderPlan,
 } from '../src/cli/ui.js';
 
 describe('UI Utilities and Formatters', () => {
@@ -110,5 +112,26 @@ describe('UI Utilities and Formatters', () => {
     expect(combined).toContain('9router AI Gateway');
     expect(combined).not.toContain('Official Anthropic');
     logSpy.mockRestore();
+  });
+
+  it('disables ANSI colors when stdout is non-TTY or NO_COLOR is set', () => {
+    expect(isAnsiColorSupported({}, undefined)).toBe(false);
+    expect(isAnsiColorSupported({}, false)).toBe(false);
+    expect(isAnsiColorSupported({}, true)).toBe(true);
+    expect(isAnsiColorSupported({ NO_COLOR: '1' }, true)).toBe(false);
+    expect(isAnsiColorSupported({ TERM: 'dumb' }, true)).toBe(false);
+    expect(isAnsiColorSupported({ FORCE_COLOR: '1' }, false)).toBe(true);
+    expect(isAnsiColorSupported({ FORCE_COLOR: '0' }, true)).toBe(false);
+    expect(isAnsiColorSupported({ NO_COLOR: '1', FORCE_COLOR: '1' }, true)).toBe(false);
+  });
+
+  it('renders actionable dry-run plan boxes', () => {
+    const box = stripAnsi(renderPlan(['[skill] npx -y skills add foo/bar', '[mcp] + mcp-playwright']));
+    expect(box).toContain('DRY-RUN EXECUTION PLAN');
+    expect(box).toContain('npx -y skills add foo/bar');
+    expect(box).toContain('mcp-playwright');
+
+    const emptyBox = stripAnsi(renderPlan([]));
+    expect(emptyBox).toContain('No changes planned.');
   });
 });

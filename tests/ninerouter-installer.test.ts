@@ -97,4 +97,28 @@ describe('NineRouterInstaller', () => {
     expect(result.success).toBe(false);
     expect(result.error).toContain('Invalid settings JSON shape');
   });
+
+  it('rejects non-object settings.env without wiping it', async () => {
+    await fs.writeFile(settingsFile, JSON.stringify({ env: 'oops' }), 'utf8');
+    const installer = new NineRouterInstaller(settingsFile);
+    const result = await installer.configureGatewayRoute('9router', 4000, false);
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('expected "env" to be an object');
+  });
+
+  it('skips backup and write when route is already set or official mode is a no-op', async () => {
+    const { BackupManager } = await import('../src/core/backup-manager.js');
+    const backupManager = new BackupManager(path.join(tempBaseDir, 'backups'));
+    const installer = new NineRouterInstaller(settingsFile, backupManager);
+
+    const officialNoop = await installer.configureGatewayRoute('official', undefined, false);
+    expect(officialNoop.changed).toBe(false);
+    expect(await backupManager.listSnapshots()).toHaveLength(0);
+
+    await installer.configureGatewayRoute('9router', 4000, false);
+    expect(await backupManager.listSnapshots()).toHaveLength(1);
+    const repeat = await installer.configureGatewayRoute('9router', 4000, false);
+    expect(repeat.changed).toBe(false);
+    expect(await backupManager.listSnapshots()).toHaveLength(1);
+  });
 });

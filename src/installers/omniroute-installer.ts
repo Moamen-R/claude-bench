@@ -1,7 +1,7 @@
 import path from 'node:path';
 import os from 'node:os';
 import { execa } from 'execa';
-import { BackupManager } from '../core/backup-manager.js';
+import { BackupManager, type BackupSession } from '../core/backup-manager.js';
 import { formatErrorMessage } from '../core/fs-utils.js';
 import type { GatewayMode } from '../core/schema.js';
 import {
@@ -32,7 +32,7 @@ export class OmniRouteInstaller {
   }
 
   async setup(options: OmniRouteSetupOptions = {}): Promise<OmniRouteSetupResult> {
-    const { port = DEFAULT_GATEWAY_PORT, dryRun = false } = options;
+    const { port = DEFAULT_GATEWAY_PORT, dryRun = false, backupSession } = options;
     const commandsExecuted: string[] = [];
 
     try {
@@ -50,7 +50,7 @@ export class OmniRouteInstaller {
         }
       }
 
-      const routeResult = await this.configureGatewayRoute('omniroute', port, dryRun);
+      const routeResult = await this.configureGatewayRoute('omniroute', port, dryRun, backupSession);
       if (!routeResult.success) {
         return {
           success: false,
@@ -67,6 +67,7 @@ export class OmniRouteInstaller {
         commandsExecuted: [...commandsExecuted, ...routeResult.commandsExecuted],
         dryRun,
         daemonUrl: routeResult.daemonUrl,
+        changed: routeResult.changed,
       };
     } catch (err: unknown) {
       return {
@@ -82,11 +83,13 @@ export class OmniRouteInstaller {
   async configureGatewayRoute(
     mode: GatewayMode,
     port = DEFAULT_GATEWAY_PORT,
-    dryRun = false
+    dryRun = false,
+    backupSession?: BackupSession
   ): Promise<OmniRouteSetupResult> {
     return applyGatewayRoute({
       settingsFilePath: this.settingsFilePath,
       backupManager: this.backupManager,
+      backupSession,
       mode,
       activeMode: 'omniroute',
       port,

@@ -79,4 +79,30 @@ describe('OSDetector', () => {
     expect(paths.skillsDir).toBe(path.join(mockRoot, '.claude', 'skills'));
     expect(paths.claudeMd).toBe(path.join(mockRoot, 'CLAUDE.md'));
   });
+
+  it('ignores blank or whitespace-only WSL_DISTRO_NAME', () => {
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    process.env.WSL_DISTRO_NAME = '   ';
+    const detector = new OSDetector();
+    expect(detector.getPlatform()).toBe('linux');
+    expect(detector.isWSL()).toBe(false);
+  });
+
+  it('detects shells case-insensitively including Windows COMSPEC', () => {
+    const detector = new OSDetector();
+
+    delete process.env.SHELL;
+    delete process.env.PSModulePath;
+    process.env.COMSPEC = 'C:\\Windows\\System32\\CMD.EXE';
+    expect(detector.detectShell()).toBe('cmd');
+
+    process.env.COMSPEC = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\POWERSHELL.EXE';
+    expect(detector.detectShell()).toBe('powershell');
+
+    process.env.SHELL = '/bin/ZSH';
+    expect(detector.detectShell()).toBe('zsh');
+
+    process.env.SHELL = '/usr/bin/BASH';
+    expect(detector.detectShell()).toBe('bash');
+  });
 });

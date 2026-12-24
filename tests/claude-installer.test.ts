@@ -11,6 +11,7 @@ describe('ClaudeInstaller', () => {
 
   it('generates correct commands for macOS CLI install in dry-run', async () => {
     vi.spyOn(detector, 'getPlatform').mockReturnValue('darwin');
+    vi.spyOn(detector, 'checkCommandExists').mockResolvedValue(false);
     const installer = new ClaudeInstaller(detector);
 
     const result = await installer.install({
@@ -25,6 +26,7 @@ describe('ClaudeInstaller', () => {
 
   it('generates correct commands for Windows CLI install in dry-run', async () => {
     vi.spyOn(detector, 'getPlatform').mockReturnValue('win32');
+    vi.spyOn(detector, 'checkCommandExists').mockResolvedValue(false);
     const installer = new ClaudeInstaller(detector);
 
     const result = await installer.install({
@@ -75,5 +77,29 @@ describe('ClaudeInstaller', () => {
 
     expect(result.success).toBe(true);
     expect(result.installed).not.toContain('Claude Desktop');
+    expect(result.warnings?.length).toBeGreaterThan(0);
+  });
+
+  it('skips remote bootstrap script when claude CLI is already installed unless force is true', async () => {
+    vi.spyOn(detector, 'getPlatform').mockReturnValue('darwin');
+    vi.spyOn(detector, 'checkCommandExists').mockResolvedValue(true);
+    const installer = new ClaudeInstaller(detector);
+
+    const skippedRes = await installer.install({
+      target: 'cli',
+      dryRun: true,
+      force: false,
+    });
+    expect(skippedRes.success).toBe(true);
+    expect(skippedRes.skipped).toContain('Claude Code CLI');
+    expect(skippedRes.commandsExecuted).toHaveLength(0);
+
+    const forcedRes = await installer.install({
+      target: 'cli',
+      dryRun: true,
+      force: true,
+    });
+    expect(forcedRes.success).toBe(true);
+    expect(forcedRes.commandsExecuted).toContain('curl -fsSL https://claude.ai/install.sh | bash');
   });
 });

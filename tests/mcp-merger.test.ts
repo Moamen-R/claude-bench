@@ -104,4 +104,120 @@ describe('MCPConfigMerger', () => {
     expect(await fs.readFile(targetConfigFile, 'utf8')).toBe('{ invalid json');
     expect(await backupManager.listSnapshots()).toHaveLength(0);
   });
+
+  it('rejects prototype-pollution server and env keys', async () => {
+    const merger = new MCPConfigMerger(backupManager);
+    const badKey = await merger.mergeServers(targetConfigFile, {
+      ['__proto__']: { command: 'npx', args: ['-y', '@playwright/mcp'] },
+    });
+    expect(badKey.success).toBe(false);
+    expect(badKey.error).toContain('Unsafe MCP server key');
+
+    const badEnvKey = await merger.mergeServers(targetConfigFile, {
+      playwright: {
+        command: 'npx',
+        args: ['-y', '@playwright/mcp'],
+        env: { ['constructor']: 'bad' },
+      },
+    });
+    expect(badEnvKey.success).toBe(false);
+    expect(badEnvKey.error).toContain('Unsafe env key');
+  });
+
+  it('rejects non-object mcpServers without wiping it', async () => {
+    await fs.writeFile(targetConfigFile, JSON.stringify({ mcpServers: ['bad'] }), 'utf8');
+    const merger = new MCPConfigMerger(backupManager);
+    const result = await merger.mergeServers(targetConfigFile, {
+      playwright: { command: 'npx', args: ['-y', '@playwright/mcp'] },
+    });
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('expected "mcpServers" to be an object');
+    const raw = JSON.parse(await fs.readFile(targetConfigFile, 'utf8'));
+    expect(raw.mcpServers).toEqual(['bad']);
+  });
+
+  it('preserves existing customized MCP server and merges only missing env keys unless force is true', async () => {
+    await fs.writeFile(
+      targetConfigFile,
+      JSON.stringify({
+        mcpServers: {
+          supabase: {
+            command: 'custom-bin',
+            args: ['--custom-flag'],
+            env: { EXISTING: 'user-val', SHARED: 'keep-user' },
+          },
+        },
+      }),
+      'utf8'
+    );
+    const merger = new MCPConfigMerger(backupManager);
+    const result = await merger.mergeServers(targetConfigFile, {
+      supabase: {
+        command: 'npx',
+        args: ['-y', '@supabase/mcp-server-supabase'],
+        env: { SHARED: 'new-default', MISSING_KEY: 'added' },
+      },
+    });
+    expect(result.success).toBe(true);
+    expect(result.skipped).toContain('supabase');
+    expect(result.serversAdded).not.toContain('supabase');
+    expect(result.changed).toBe(true);
+
+    const updated = JSON.parse(await fs.readFile(targetConfigFile, 'utf8'));
+    expect(updated.mcpServers.supabase).toEqual({
+      command: 'custom-bin',
+      args: ['--custom-flag'],
+      env: { EXISTING: 'user-val', SHARED: 'keep-user', MISSING_KEY: 'added' },
+    });
+
+    // Re-running with same config is a no-op (no extra backup)
+    const beforeCount = (await backupManager.listSnapshots()).length;
+    const noop = await merger.mergeServers(targetConfigFile, {
+      supabase: {
+        command: 'npx',
+        args: ['-y', '@supabase/mcp-server-supabase'],
+        env: { SHARED: 'new-default', MISSING_KEY: 'added' },
+      },
+    });
+    expect(noop.success).toBe(true);
+    expect(noop.changed).toBe(false);
+    expect((await backupManager.listSnapshots()).length).toBe(beforeCount);
+
+    // Force replaces existing entry
+    const forced = await merger.mergeServers(
+      targetConfigFile,
+      {
+        supabase: {
+          command: 'npx',
+          args: ['-y', '@supabase/mcp-server-supabase'],
+          env: { SHARED: 'forced-val' },
+        },
+      },
+      { force: true }
+    );
+    expect(forced.success).toBe(true);
+    expect(forced.serversAdded).toContain('supabase');
+    const afterForce = JSON.parse(await fs.readFile(targetConfigFile, 'utf8'));
+    expect(afterForce.mcpServers.supabase.command).toBe('npx');
+    expect(afterForce.mcpServers.supabase.env).toEqual({ SHARED: 'forced-val' });
+  });
+
+  it('writes merged config with 0o600 permissions on POSIX and returns dry-run diff', async () => {
+    const merger = new MCPConfigMerger(backupManager);
+    const preview = await merger.mergeServers(
+      targetConfigFile,
+      { playwright: { command: 'npx', args: ['-y', '@playwright/mcp'] } },
+      { dryRun: true }
+    );
+    expect(preview.diff?.[0]).toContain('playwright');
+    expect(preview.changed).toBe(true);
+
+    await merger.mergeServers(targetConfigFile, {
+      playwright: { command: 'npx', args: ['-y', '@playwright/mcp'] },
+    });
+    if (process.platform !== 'win32') {
+      const stat = await fs.stat(targetConfigFile);
+      expect(stat.mode & 0o777).toBe(0o600);
+    }
+  });
 });
