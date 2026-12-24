@@ -85,23 +85,26 @@ describe('BackupManager', () => {
     await expect(manager.rollbackLatest()).rejects.toThrow('Backup integrity check failed');
   });
 
-  it('stores backup dirs as 0700, backup/manifest files as 0600, and restores original mode', async () => {
-    await fs.chmod(tempTargetFile, 0o600);
-    const manager = new BackupManager(backupDir);
-    const record = await manager.createBackup(tempTargetFile);
-    expect(record).not.toBeNull();
+  it.skipIf(process.platform === 'win32')(
+    'stores backup dirs as 0700, backup/manifest files as 0600, and restores original mode',
+    async () => {
+      await fs.chmod(tempTargetFile, 0o600);
+      const manager = new BackupManager(backupDir);
+      const record = await manager.createBackup(tempTargetFile);
+      expect(record).not.toBeNull();
 
-    const snapshotDir = path.dirname(record!.backupPath);
-    expect((await fs.stat(backupDir)).mode & 0o777).toBe(0o700);
-    expect((await fs.stat(snapshotDir)).mode & 0o777).toBe(0o700);
-    expect((await fs.stat(record!.backupPath)).mode & 0o777).toBe(0o600);
-    expect((await fs.stat(path.join(snapshotDir, 'manifest.json'))).mode & 0o777).toBe(0o600);
+      const snapshotDir = path.dirname(record!.backupPath);
+      expect((await fs.stat(backupDir)).mode & 0o777).toBe(0o700);
+      expect((await fs.stat(snapshotDir)).mode & 0o777).toBe(0o700);
+      expect((await fs.stat(record!.backupPath)).mode & 0o777).toBe(0o600);
+      expect((await fs.stat(path.join(snapshotDir, 'manifest.json'))).mode & 0o777).toBe(0o600);
 
-    await fs.writeFile(tempTargetFile, '{"mutated":true}');
-    await fs.chmod(tempTargetFile, 0o644);
-    await manager.rollbackLatest();
-    expect((await fs.stat(tempTargetFile)).mode & 0o777).toBe(0o600);
-  });
+      await fs.writeFile(tempTargetFile, '{"mutated":true}');
+      await fs.chmod(tempTargetFile, 0o644);
+      await manager.rollbackLatest();
+      expect((await fs.stat(tempTargetFile)).mode & 0o777).toBe(0o600);
+    }
+  );
 
   it('groups multiple files into a single snapshot via beginSnapshot() and handles duplicate basenames', async () => {
     const dirA = path.join(tempBaseDir, 'a');

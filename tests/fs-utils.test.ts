@@ -73,12 +73,17 @@ describe('fs-utils', () => {
     await fs.chmod(target, 0o600);
 
     await writeJsonAtomic(target, { v: 2 });
-    expect((await fs.stat(target)).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') {
+      expect((await fs.stat(target)).mode & 0o777).toBe(0o600);
+    }
     expect(JSON.parse(await fs.readFile(target, 'utf8'))).toEqual({ v: 2 });
 
     const freshTarget = path.join(tempDir, 'fresh.json');
     await writeJsonAtomic(freshTarget, { fresh: true }, { mode: 0o600 });
-    expect((await fs.stat(freshTarget)).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') {
+      expect((await fs.stat(freshTarget)).mode & 0o777).toBe(0o600);
+    }
+    expect(JSON.parse(await fs.readFile(freshTarget, 'utf8'))).toEqual({ fresh: true });
   });
 
   it('writeFileAtomic falls back to copy + unlink on EXDEV and cleans up temp file', async () => {
@@ -88,7 +93,9 @@ describe('fs-utils', () => {
 
     await writeFileAtomic(target, 'cross-device-content', { mode: 0o600 });
     expect(await fs.readFile(target, 'utf8')).toBe('cross-device-content');
-    expect((await fs.stat(target)).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') {
+      expect((await fs.stat(target)).mode & 0o777).toBe(0o600);
+    }
 
     const files = await fs.readdir(tempDir);
     expect(files.filter((name) => name.endsWith('.tmp'))).toEqual([]);
