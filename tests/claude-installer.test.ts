@@ -7,11 +7,11 @@ describe('ClaudeInstaller', () => {
 
   beforeEach(() => {
     detector = new OSDetector();
+    vi.spyOn(detector, 'checkCommandExists').mockResolvedValue(false);
   });
 
   it('generates correct commands for macOS CLI install in dry-run', async () => {
     vi.spyOn(detector, 'getPlatform').mockReturnValue('darwin');
-    vi.spyOn(detector, 'checkCommandExists').mockResolvedValue(false);
     const installer = new ClaudeInstaller(detector);
 
     const result = await installer.install({
@@ -26,7 +26,6 @@ describe('ClaudeInstaller', () => {
 
   it('generates correct commands for Windows CLI install in dry-run', async () => {
     vi.spyOn(detector, 'getPlatform').mockReturnValue('win32');
-    vi.spyOn(detector, 'checkCommandExists').mockResolvedValue(false);
     const installer = new ClaudeInstaller(detector);
 
     const result = await installer.install({
