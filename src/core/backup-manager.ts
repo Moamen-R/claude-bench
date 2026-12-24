@@ -3,6 +3,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
 
+import { isPlainObject, writeFileAtomic, writeJsonAtomic } from './fs-utils.js';
+
 export interface BackupRecord {
   id: string;
   originalPath: string;
@@ -17,8 +19,17 @@ export interface BackupSnapshot {
   records: BackupRecord[];
 }
 
+function isValidSnapshot(value: unknown): value is BackupSnapshot {
+  return (
+    isPlainObject(value) &&
+    typeof value.id === 'string' &&
+    typeof value.timestamp === 'string' &&
+    Array.isArray(value.records)
+  );
+}
+
 export class BackupManager {
-  private baseDir: string;
+  private readonly baseDir: string;
 
   constructor(customBaseDir?: string) {
     this.baseDir = customBaseDir || path.join(os.homedir(), '.claude-bench', 'backups');
@@ -34,38 +45,34 @@ export class BackupManager {
     const content = await fs.readFile(targetFilePath);
     const hash = crypto.createHash('sha256').update(content).digest('hex');
 
-    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const snapshotId = `snapshot-${timestamp}`;
+    const now = new Date();
+    const isoTimestamp = now.toISOString();
+    const safeTimestamp = isoTimestamp.replace(/[:.]/g, '-');
+    // Unique suffix prevents collisions when backing up files rapidly or with identical basenames.
+    const uniqueSuffix = crypto.randomUUID().slice(0, 8);
+    const snapshotId = `snapshot-${safeTimestamp}-${uniqueSuffix}`;
     const snapshotDir = path.join(this.baseDir, snapshotId);
-    await fs.mkdir(snapshotDir, { recursive: true });
 
     const fileName = path.basename(targetFilePath);
     const backupFilePath = path.join(snapshotDir, fileName);
 
-    await fs.writeFile(backupFilePath, content);
+    await writeFileAtomic(backupFilePath, content);
 
     const record: BackupRecord = {
       id: snapshotId,
       originalPath: path.resolve(targetFilePath),
       backupPath: backupFilePath,
-      timestamp: new Date().toISOString(),
+      timestamp: isoTimestamp,
       hash,
     };
 
-    const manifestPath = path.join(snapshotDir, 'manifest.json');
-    let snapshot: BackupSnapshot;
-    try {
-      const existing = await fs.readFile(manifestPath, 'utf8');
-      snapshot = JSON.parse(existing);
-      snapshot.records.push(record);
-    } catch {
-      snapshot = {
-        id: snapshotId,
-        timestamp: new Date().toISOString(),
-        records: [record],
-      };
-    }
-    await fs.writeFile(manifestPath, JSON.stringify(snapshot, null, 2));
+    const snapshot: BackupSnapshot = {
+      id: snapshotId,
+      timestamp: isoTimestamp,
+      records: [record],
+    };
+
+    await writeJsonAtomic(path.join(snapshotDir, 'manifest.json'), snapshot);
 
     return record;
   }
@@ -76,14 +83,18 @@ export class BackupManager {
       const snapshots: BackupSnapshot[] = [];
 
       for (const entry of entries) {
-        if (entry.isDirectory() && entry.name.startsWith('snapshot-')) {
-          const manifestPath = path.join(this.baseDir, entry.name, 'manifest.json');
-          try {
-            const content = await fs.readFile(manifestPath, 'utf8');
-            snapshots.push(JSON.parse(content));
-          } catch {
-            // ignore corrupted or incomplete snapshot
+        if (!entry.isDirectory() || !entry.name.startsWith('snapshot-')) {
+          continue;
+        }
+        const manifestPath = path.join(this.baseDir, entry.name, 'manifest.json');
+        try {
+          const content = await fs.readFile(manifestPath, 'utf8');
+          const parsed: unknown = JSON.parse(content);
+          if (isValidSnapshot(parsed)) {
+            snapshots.push(parsed);
           }
+        } catch {
+          // ignore corrupted or incomplete snapshot
         }
       }
 
@@ -100,13 +111,23 @@ export class BackupManager {
     }
 
     const latest = snapshots[0];
-    const restoredPaths: string[] = [];
+    const staged: Array<{ originalPath: string; content: Buffer }> = [];
 
     for (const record of latest.records) {
       const content = await fs.readFile(record.backupPath);
-      await fs.mkdir(path.dirname(record.originalPath), { recursive: true });
-      await fs.writeFile(record.originalPath, content);
-      restoredPaths.push(record.originalPath);
+      if (record.hash) {
+        const actualHash = crypto.createHash('sha256').update(content).digest('hex');
+        if (actualHash !== record.hash) {
+          throw new Error(`Backup integrity check failed for ${record.backupPath}.`);
+        }
+      }
+      staged.push({ originalPath: record.originalPath, content });
+    }
+
+    const restoredPaths: string[] = [];
+    for (const entry of staged) {
+      await writeFileAtomic(entry.originalPath, entry.content);
+      restoredPaths.push(entry.originalPath);
     }
 
     return restoredPaths;

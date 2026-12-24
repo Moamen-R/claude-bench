@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execa } from 'execa';
+import { formatErrorMessage } from '../core/fs-utils.js';
 import { SecurityAuditor } from '../core/security-auditor.js';
 import { OSDetector } from '../core/os-detector.js';
 import type { RegistryItem, ScopeMode } from '../core/schema.js';
@@ -41,46 +42,65 @@ export interface SkillInstallBatchResult {
   dryRun: boolean;
 }
 
+const DEFAULT_CONCURRENCY = 4;
+const MAX_CONCURRENCY = 10;
+const DEFAULT_TIMEOUT_MS = 45000;
+
+function isTimedOutError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'timedOut' in err &&
+    Boolean((err as { timedOut: unknown }).timedOut)
+  );
+}
+
+function isSkillsCliInvocation(binary: string, args: readonly string[]): boolean {
+  if (binary === 'skills' || binary.endsWith('/skills')) {
+    return true;
+  }
+  if (binary === 'npx' || binary.endsWith('/npx')) {
+    return args[0] === 'skills' || ((args[0] === '-y' || args[0] === '--yes') && args[1] === 'skills');
+  }
+  return false;
+}
+
 export class SkillInstaller {
   constructor(
-    private auditor: SecurityAuditor = new SecurityAuditor(),
-    private detector: OSDetector = new OSDetector()
+    private readonly auditor: SecurityAuditor = new SecurityAuditor(),
+    private readonly detector: OSDetector = new OSDetector()
   ) {}
 
   extractSkillName(item: RegistryItem): string {
     const match = item.installCommand.match(/--skill\s+([^\s]+)/);
-    if (match && match[1]) {
+    if (match?.[1]) {
       return match[1];
     }
     const repoMatch = item.installCommand.match(/skills\s+add\s+([^\s]+)/);
-    if (repoMatch && repoMatch[1]) {
-      const parts = repoMatch[1].split('/');
-      return parts[parts.length - 1];
+    if (repoMatch?.[1]) {
+      const lastSegment = repoMatch[1].split('/').filter(Boolean).at(-1);
+      if (lastSegment) {
+        return lastSegment;
+      }
     }
     return item.id;
   }
 
   isSkillCached(item: RegistryItem, skillsDir: string): boolean {
-    try {
-      const skillName = this.extractSkillName(item);
-      const candidates = [
-        path.join(skillsDir, skillName),
-        path.join(skillsDir, item.id),
-      ];
+    const skillName = this.extractSkillName(item);
+    const candidates = [
+      path.join(skillsDir, skillName),
+      path.join(skillsDir, item.id),
+    ];
 
-      for (const targetPath of candidates) {
-        if (fs.existsSync(targetPath)) {
-          const stat = fs.statSync(targetPath);
-          if (stat.isDirectory()) {
-            const files = fs.readdirSync(targetPath);
-            if (files.some((f) => f.toLowerCase() === 'skill.md' || f === 'skill.json' || f === 'package.json') || files.length > 0) {
-              return true;
-            }
-          }
+    for (const targetPath of candidates) {
+      try {
+        if (fs.statSync(targetPath).isDirectory() && fs.readdirSync(targetPath).length > 0) {
+          return true;
         }
+      } catch {
+        // Directory missing or unreadable; continue checking next candidate.
       }
-    } catch {
-      return false;
     }
     return false;
   }
@@ -89,19 +109,13 @@ export class SkillInstaller {
     item: RegistryItem,
     options: SkillInstallOptions = {}
   ): { binary: string; args: string[] } {
-    const parts = item.installCommand.trim().split(/\s+/);
-    const binary = parts[0];
-    const args = parts.slice(1);
+    const [binary, ...args] = item.installCommand.trim().split(/\s+/);
 
-    const isSkillsCommand = binary === 'skills' || binary.endsWith('/skills') || args.includes('skills');
+    if (isSkillsCliInvocation(binary, args)) {
+      if (!args.includes('-y') && !args.includes('--yes')) {
+        args.push('-y');
+      }
 
-    // If running skills CLI, ensure non-interactive flag -y is present
-    if (isSkillsCommand && !args.includes('-y') && !args.includes('--yes')) {
-      args.push('-y');
-    }
-
-    // Ensure scope flag matches requested scope
-    if (isSkillsCommand) {
       if (options.scope === 'global' && !args.includes('-g') && !args.includes('--global')) {
         args.push('-g');
       } else if (options.scope === 'project' && !args.includes('-p') && !args.includes('--project')) {
@@ -119,8 +133,8 @@ export class SkillInstaller {
     const {
       dryRun = false,
       scope = 'global',
-      concurrency = 4,
-      timeoutMs = 45000,
+      concurrency = DEFAULT_CONCURRENCY,
+      timeoutMs = DEFAULT_TIMEOUT_MS,
       force = false,
       onProgress,
     } = options;
@@ -137,42 +151,39 @@ export class SkillInstaller {
 
     const notify = (
       currentItem: string,
-      status: 'installing' | 'installed' | 'cached' | 'failed',
+      status: SkillProgressEvent['status'],
       error?: string
     ) => {
-      if (onProgress) {
-        onProgress({
-          completed,
-          total,
-          currentItem,
-          status,
-          installedCount: installed.length,
-          cachedCount: cached.length,
-          failedCount: failed.length,
-          error,
-        });
-      }
+      onProgress?.({
+        completed,
+        total,
+        currentItem,
+        status,
+        installedCount: installed.length,
+        cachedCount: cached.length,
+        failedCount: failed.length,
+        error,
+      });
     };
 
     const validItems: RegistryItem[] = [];
     for (const item of items) {
       const audit = this.auditor.auditRegistryItem(item);
       if (!audit.valid) {
+        const errorMsg = audit.issues.join('; ');
         completed++;
-        failed.push({
-          item: item.id,
-          error: audit.issues.join('; '),
-        });
-        notify(item.name || item.id, 'failed', audit.issues.join('; '));
+        failed.push({ item: item.id, error: errorMsg });
+        notify(item.name || item.id, 'failed', errorMsg);
       } else {
         validItems.push(item);
       }
     }
 
-    const limit = Math.max(1, Math.min(concurrency, 10));
+    const limit = Math.max(1, Math.min(concurrency, MAX_CONCURRENCY));
     let nextIndex = 0;
 
     const processItem = async (item: RegistryItem): Promise<void> => {
+      const label = item.name || item.id;
       const { binary, args } = this.buildInstallArgs(item, { scope });
       const commandStr = [binary, ...args].join(' ');
 
@@ -180,7 +191,7 @@ export class SkillInstaller {
         commandsExecuted.push(commandStr);
         installed.push(item.id);
         completed++;
-        notify(item.name || item.id, 'installed');
+        notify(label, 'installed');
         return;
       }
 
@@ -188,12 +199,12 @@ export class SkillInstaller {
         cached.push(item.id);
         installed.push(item.id);
         completed++;
-        notify(item.name || item.id, 'cached');
+        notify(label, 'cached');
         return;
       }
 
       commandsExecuted.push(commandStr);
-      notify(item.name || item.id, 'installing');
+      notify(label, 'installing');
 
       try {
         await execa(binary, args, {
@@ -203,23 +214,19 @@ export class SkillInstaller {
         });
         installed.push(item.id);
         completed++;
-        notify(item.name || item.id, 'installed');
+        notify(label, 'installed');
       } catch (err: unknown) {
-        const isTimedOut = Boolean(
-          err && typeof err === 'object' && 'timedOut' in err && (err as { timedOut: boolean }).timedOut
-        );
-        const rawMessage = err instanceof Error ? err.message : String(err);
-        const errorMsg = isTimedOut ? `Timed out after ${timeoutMs}ms` : rawMessage;
-        failed.push({
-          item: item.id,
-          error: errorMsg,
-        });
+        const errorMsg = isTimedOutError(err)
+          ? `Timed out after ${timeoutMs}ms`
+          : formatErrorMessage(err);
+        failed.push({ item: item.id, error: errorMsg });
         completed++;
-        notify(item.name || item.id, 'failed', errorMsg);
+        notify(label, 'failed', errorMsg);
       }
     };
 
-    const workers = Array.from({ length: Math.min(limit, validItems.length) }, async () => {
+    const workerCount = Math.min(limit, validItems.length);
+    const workers = Array.from({ length: workerCount }, async () => {
       while (nextIndex < validItems.length) {
         const item = validItems[nextIndex++];
         await processItem(item);

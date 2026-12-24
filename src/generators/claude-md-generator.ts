@@ -1,5 +1,4 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
+import { writeFileAtomic } from '../core/fs-utils.js';
 import type { FieldId } from '../core/schema.js';
 import { BackupManager } from '../core/backup-manager.js';
 
@@ -89,10 +88,11 @@ const DOMAIN_BLUEPRINTS: Record<FieldId, { title: string; body: string }> = {
 };
 
 export class ClaudeMdGenerator {
-  constructor(private backupManager: BackupManager = new BackupManager()) {}
+  constructor(private readonly backupManager: BackupManager = new BackupManager()) {}
 
   generate(fields: FieldId[]): string {
-    const activeBlueprints = fields
+    const uniqueFields = Array.from(new Set(fields));
+    const activeBlueprints = uniqueFields
       .filter((field) => DOMAIN_BLUEPRINTS[field])
       .map((field) => {
         const bp = DOMAIN_BLUEPRINTS[field];
@@ -126,8 +126,7 @@ ${activeBlueprints}
     }
 
     await this.backupManager.createBackup(targetPath);
-    await fs.mkdir(path.dirname(targetPath), { recursive: true });
-    await fs.writeFile(targetPath, content, 'utf8');
+    await writeFileAtomic(targetPath, content, 'utf8');
 
     return { success: true, path: targetPath, dryRun: false };
   }

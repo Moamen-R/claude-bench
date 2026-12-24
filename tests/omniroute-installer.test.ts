@@ -73,4 +73,32 @@ describe('OmniRouteInstaller', () => {
     expect(content.env.EXISTING_KEY).toBe('keep-me');
     expect(content.env.ANTHROPIC_BASE_URL).toBeUndefined();
   });
+
+  it('rejects invalid ports gracefully', async () => {
+    const installer = new OmniRouteInstaller(settingsFile);
+    const result = await installer.setup({ port: 0, dryRun: true });
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Invalid port');
+  });
+
+  it('returns failure on malformed settings JSON without destroying file', async () => {
+    await fs.writeFile(settingsFile, '{ broken json');
+    const installer = new OmniRouteInstaller(settingsFile);
+    const result = await installer.configureGatewayRoute('omniroute', 4000, false);
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Failed to parse existing settings JSON');
+    expect(await fs.readFile(settingsFile, 'utf8')).toBe('{ broken json');
+  });
+
+  it('creates an atomic backup before mutating settings.json', async () => {
+    const { BackupManager } = await import('../src/core/backup-manager.js');
+    const backupDir = path.join(tempBaseDir, 'backups');
+    const backupManager = new BackupManager(backupDir);
+    const installer = new OmniRouteInstaller(settingsFile, backupManager);
+
+    const result = await installer.configureGatewayRoute('omniroute', 4000, false);
+    expect(result.success).toBe(true);
+    const snapshots = await backupManager.listSnapshots();
+    expect(snapshots).toHaveLength(1);
+  });
 });

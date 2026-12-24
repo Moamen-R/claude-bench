@@ -48,19 +48,21 @@ export class OSDetector {
     return 'unknown';
   }
 
+  private resolveDesktopConfigPath(home: string): string {
+    if (this.isWindows()) {
+      const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+      return path.join(appData, 'Claude', 'claude_desktop_config.json');
+    }
+    if (this.isMac()) {
+      return path.join(home, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json');
+    }
+    return path.join(home, '.config', 'Claude', 'claude_desktop_config.json');
+  }
+
   resolveConfigPaths(scope: 'global' | 'project' = 'global', customProjectRoot?: string): ConfigPaths {
     const home = os.homedir();
     const backupDir = path.join(home, '.claude-bench', 'backups');
-
-    let claudeDesktopConfig: string;
-    if (this.isWindows()) {
-      const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
-      claudeDesktopConfig = path.join(appData, 'Claude', 'claude_desktop_config.json');
-    } else if (this.isMac()) {
-      claudeDesktopConfig = path.join(home, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json');
-    } else {
-      claudeDesktopConfig = path.join(home, '.config', 'Claude', 'claude_desktop_config.json');
-    }
+    const claudeDesktopConfig = this.resolveDesktopConfigPath(home);
 
     if (scope === 'project') {
       const projectRoot = customProjectRoot || process.cwd();
@@ -83,6 +85,9 @@ export class OSDetector {
   }
 
   async checkCommandExists(command: string): Promise<boolean> {
+    if (!command || /[\s\0]/.test(command)) {
+      return false;
+    }
     try {
       const checkCmd = this.isWindows() ? 'where' : 'which';
       const result = await execa(checkCmd, [command], { shell: false });

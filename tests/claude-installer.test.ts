@@ -63,4 +63,17 @@ describe('ClaudeInstaller', () => {
     expect(result.installed).toContain('Claude Desktop');
     expect(result.commandsExecuted.length).toBeGreaterThanOrEqual(2);
   });
+
+  it('does not claim Claude Desktop is installed on Linux', async () => {
+    vi.spyOn(detector, 'getPlatform').mockReturnValue('linux');
+    const installer = new ClaudeInstaller(detector);
+
+    const result = await installer.install({
+      target: 'desktop',
+      dryRun: true,
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.installed).not.toContain('Claude Desktop');
+  });
 });

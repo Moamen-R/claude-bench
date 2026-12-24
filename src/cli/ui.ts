@@ -84,7 +84,7 @@ export function formatBadge(
 ): string {
   switch (variant) {
     case 'brand':
-      return `${coral('◖')}${ theme.coralBg(pc.bold(pc.white(` ${label} `))) }${coral('◗')}`;
+      return `${coral('◖')}${theme.coralBg(pc.bold(pc.white(` ${label} `)))}${coral('◗')}`;
     case 'success':
       return pc.bold(emerald(`● ${label}`));
     case 'warning':
@@ -92,7 +92,6 @@ export function formatBadge(
     case 'info':
       return pc.bold(cyan(`◆ ${label}`));
     case 'muted':
-    default:
       return slate(`[${label}]`);
   }
 }
@@ -135,7 +134,7 @@ export function printBanner(version: string = `v${CLI_VERSION}`): void {
 
   const titleLine =
     `${pc.bold(pc.white('claude'))}${coral(pc.bold('-bench'))} ` +
-    `${ slate(version) } ` +
+    `${slate(version)} ` +
     `${formatBadge('SUPERPOWERS + RUFLO', 'muted')}`;
 
   const subtitleLine = pc.bold(
@@ -143,7 +142,7 @@ export function printBanner(version: string = `v${CLI_VERSION}`): void {
   );
 
   const descLine = slate(
-    'Automated Skills · Plugins · MCP Servers · OmniRoute Gateway'
+    'Automated Skills · Plugins · MCP Servers · OmniRoute & 9router'
   );
 
   const ruleLine =
@@ -221,6 +220,17 @@ export function renderBox(
   return [topBorder, ...body, bottomBorder].join('\n');
 }
 
+function formatGatewayBadge(gateway: string): string {
+  const normalized = gateway.toLowerCase();
+  if (normalized.includes('omniroute')) {
+    return `${peach(pc.bold('OmniRoute AI Gateway'))} ${slate('(Multi-Provider Proxy)')}`;
+  }
+  if (normalized.includes('9router')) {
+    return `${peach(pc.bold('9router AI Gateway'))} ${slate('(Multi-Provider Proxy)')}`;
+  }
+  return `${emerald(pc.bold('Official Anthropic'))} ${slate('(Direct Claude Auth)')}`;
+}
+
 /**
  * Prints a structured, rounded-box Execution Summary card after `claude-bench init` or `sync`.
  */
@@ -233,10 +243,7 @@ export function printSummaryTable(summary: {
   backupPath?: string;
   dryRun?: boolean;
 }): void {
-  const isOmni = summary.gateway.toLowerCase().includes('omniroute');
-  const gatewayBadge = isOmni
-    ? `${peach(pc.bold('OmniRoute AI Gateway'))} ${slate('(Multi-Provider Proxy)')}`
-    : `${emerald(pc.bold('Official Anthropic'))} ${slate('(Direct Claude Auth)')}`;
+  const gatewayBadge = formatGatewayBadge(summary.gateway);
 
   const scopeBadge =
     summary.scope.toLowerCase() === 'global'

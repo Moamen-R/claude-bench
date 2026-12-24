@@ -11,12 +11,13 @@ export function getRegistryPath(): string {
     currentDir = process.cwd();
   }
 
+  const defaultSourcePath = path.resolve(process.cwd(), 'src/registry/registry.seed.json');
   const candidates = [
     path.resolve(currentDir, 'registry/registry.seed.json'),
     path.resolve(currentDir, 'registry.seed.json'),
     path.resolve(currentDir, '../registry/registry.seed.json'),
     path.resolve(currentDir, '../src/registry/registry.seed.json'),
-    path.resolve(process.cwd(), 'src/registry/registry.seed.json'),
+    defaultSourcePath,
     path.resolve(process.cwd(), 'dist/registry/registry.seed.json'),
     path.resolve(process.cwd(), 'registry.seed.json'),
   ];
@@ -27,11 +28,15 @@ export function getRegistryPath(): string {
     }
   }
 
-  return candidates[candidates.length - 3];
+  return defaultSourcePath;
 }
 
 export function loadRegistrySeed(): RegistryItem[] {
   const filePath = getRegistryPath();
   const raw = readFileSync(filePath, 'utf8');
-  return JSON.parse(raw);
+  const parsed: unknown = JSON.parse(raw);
+  if (!Array.isArray(parsed)) {
+    throw new Error(`Invalid registry seed at ${filePath}: expected a JSON array.`);
+  }
+  return parsed as RegistryItem[];
 }

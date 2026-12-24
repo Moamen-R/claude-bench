@@ -6,6 +6,7 @@ import {
   type FieldId,
   type GatewayMode,
   type InstallationTarget,
+  type MCPServerConfig,
   type ScopeMode,
   type RegistryItem,
 } from '../core/schema.js';
@@ -13,10 +14,12 @@ import { OSDetector } from '../core/os-detector.js';
 import { ClaudeInstaller } from '../installers/claude-installer.js';
 import { OmniRouteInstaller } from '../installers/omniroute-installer.js';
 import { NineRouterInstaller } from '../installers/ninerouter-installer.js';
+import { DEFAULT_GATEWAY_PORT, type GatewaySetupResult } from '../installers/gateway-config.js';
 import { SkillInstaller } from '../installers/skill-installer.js';
 import { MCPConfigMerger } from '../installers/mcp-merger.js';
 import { ClaudeMdGenerator } from '../generators/claude-md-generator.js';
 import { BackupManager } from '../core/backup-manager.js';
+import { formatErrorMessage } from '../core/fs-utils.js';
 import { theme, formatProgressBar } from './ui.js';
 
 export interface WizardOptions {
@@ -30,18 +33,127 @@ export interface WizardOptions {
   concurrency?: number;
 }
 
+export interface WizardDependencies {
+  detector?: OSDetector;
+  backupManager?: BackupManager;
+  claudeInstaller?: ClaudeInstaller;
+  omnirouteInstaller?: OmniRouteInstaller;
+  nineRouterInstaller?: NineRouterInstaller;
+  skillInstaller?: SkillInstaller;
+  mcpMerger?: MCPConfigMerger;
+  claudeMdGenerator?: ClaudeMdGenerator;
+}
+
+const DEFAULT_CONCURRENCY = 4;
+
+async function unwrapPrompt<T>(promptPromise: Promise<T | symbol>): Promise<T> {
+  const result = await promptPromise;
+  if (p.isCancel(result)) {
+    p.cancel('Setup cancelled.');
+    process.exit(0);
+  }
+  return result as T;
+}
+
 export class WizardRunner {
-  private detector = new OSDetector();
-  private backupManager = new BackupManager();
-  private claudeInstaller = new ClaudeInstaller(this.detector);
-  private omnirouteInstaller = new OmniRouteInstaller();
-  private nineRouterInstaller = new NineRouterInstaller(undefined, this.backupManager);
-  private skillInstaller = new SkillInstaller(undefined, this.detector);
-  private mcpMerger = new MCPConfigMerger(this.backupManager);
-  private claudeMdGenerator = new ClaudeMdGenerator(this.backupManager);
+  private readonly detector: OSDetector;
+  private readonly backupManager: BackupManager;
+  private readonly claudeInstaller: ClaudeInstaller;
+  private readonly omnirouteInstaller: OmniRouteInstaller;
+  private readonly nineRouterInstaller: NineRouterInstaller;
+  private readonly skillInstaller: SkillInstaller;
+  private readonly mcpMerger: MCPConfigMerger;
+  private readonly claudeMdGenerator: ClaudeMdGenerator;
+
+  constructor(deps: WizardDependencies = {}) {
+    this.detector = deps.detector ?? new OSDetector();
+    this.backupManager = deps.backupManager ?? new BackupManager();
+    this.claudeInstaller = deps.claudeInstaller ?? new ClaudeInstaller(this.detector);
+    this.omnirouteInstaller =
+      deps.omnirouteInstaller ?? new OmniRouteInstaller(undefined, this.backupManager);
+    this.nineRouterInstaller =
+      deps.nineRouterInstaller ?? new NineRouterInstaller(undefined, this.backupManager);
+    this.skillInstaller = deps.skillInstaller ?? new SkillInstaller(undefined, this.detector);
+    this.mcpMerger = deps.mcpMerger ?? new MCPConfigMerger(this.backupManager);
+    this.claudeMdGenerator = deps.claudeMdGenerator ?? new ClaudeMdGenerator(this.backupManager);
+  }
 
   loadRegistry(): RegistryItem[] {
     return loadRegistrySeed();
+  }
+
+  private async resolveTarget(existing?: InstallationTarget): Promise<InstallationTarget> {
+    if (existing) return existing;
+    return unwrapPrompt(
+      p.select<InstallationTarget>({
+        message: 'Select installation target:',
+        options: [
+          { value: 'cli', label: 'Claude Code CLI (Official terminal agent)' },
+          { value: 'desktop', label: 'Claude Desktop App (Official GUI app)' },
+          { value: 'both', label: 'Both (CLI + Desktop)' },
+        ],
+      })
+    );
+  }
+
+  private async resolveGateway(existing?: GatewayMode): Promise<GatewayMode> {
+    if (existing) return existing;
+    return unwrapPrompt(
+      p.select<GatewayMode>({
+        message: 'Select routing & authentication mode:',
+        options: [
+          { value: 'official', label: 'Official Anthropic Authentication (/login or API Key)' },
+          { value: 'omniroute', label: 'OmniRoute Gateway (Multi-provider routing, local daemon)' },
+          { value: '9router', label: '9router Gateway (Multi-provider routing, local daemon)' },
+        ],
+      })
+    );
+  }
+
+  private async resolveFields(existing?: FieldId[]): Promise<FieldId[]> {
+    if (existing && existing.length > 0) {
+      return Array.from(new Set(existing));
+    }
+    const picked = await unwrapPrompt(
+      p.multiselect<FieldId>({
+        message: 'Select your professional field(s) to tailor skills & MCPs:',
+        options: CANONICAL_FIELDS.map((f) => ({
+          value: f,
+          label: f.replace(/-/g, ' ').toUpperCase(),
+        })),
+        required: true,
+      })
+    );
+    return Array.from(new Set(picked));
+  }
+
+  private async resolveScope(existing?: ScopeMode): Promise<ScopeMode> {
+    if (existing) return existing;
+    return unwrapPrompt(
+      p.select<ScopeMode>({
+        message: 'Select installation scope:',
+        options: [
+          { value: 'global', label: 'Global (~/.claude/ - available across all projects)' },
+          { value: 'project', label: 'Project-local (./.claude/ and ./.mcp.json in current directory)' },
+        ],
+      })
+    );
+  }
+
+  private async configureGateway(gateway: GatewayMode, dryRun: boolean): Promise<GatewaySetupResult> {
+    if (gateway === 'omniroute') {
+      return this.omnirouteInstaller.setup({ port: DEFAULT_GATEWAY_PORT, dryRun });
+    }
+    if (gateway === '9router') {
+      return this.nineRouterInstaller.setup({ port: DEFAULT_GATEWAY_PORT, dryRun });
+    }
+    return this.omnirouteInstaller.configureGatewayRoute('official', undefined, dryRun);
+  }
+
+  private failStep(spinner: ReturnType<typeof p.spinner>, title: string, detail: string): never {
+    spinner.stop(pc.red(title));
+    console.error(pc.red(detail));
+    process.exit(1);
   }
 
   async run(options: WizardOptions = {}): Promise<void> {
@@ -51,139 +163,89 @@ export class WizardRunner {
       `${theme.coral('◖')}${theme.coralBg(pc.bold(pc.white(' claude-bench setup wizard ')))}${theme.coral('◗')}`
     );
 
-    // 1. Select Target
-    let target = options.target;
-    if (!target) {
-      target = (await p.select({
-        message: 'Select installation target:',
-        options: [
-          { value: 'cli', label: 'Claude Code CLI (Official terminal agent)' },
-          { value: 'desktop', label: 'Claude Desktop App (Official GUI app)' },
-          { value: 'both', label: 'Both (CLI + Desktop)' },
-        ],
-      })) as InstallationTarget;
-      if (p.isCancel(target)) {
-        p.cancel('Setup cancelled.');
-        process.exit(0);
-      }
-    }
-
-    // 2. Select Routing Mode
-    let gateway = options.gateway;
-    if (!gateway) {
-      gateway = (await p.select({
-        message: 'Select routing & authentication mode:',
-        options: [
-          { value: 'official', label: 'Official Anthropic Authentication (/login or API Key)' },
-          { value: 'omniroute', label: 'OmniRoute Gateway (Multi-provider routing, local daemon)' },
-          { value: '9router', label: '9router Gateway (Multi-provider routing, local daemon)' },
-        ],
-      })) as GatewayMode;
-      if (p.isCancel(gateway)) {
-        p.cancel('Setup cancelled.');
-        process.exit(0);
-      }
-    }
-
-    // 3. Select Fields
-    let selectedFields = options.fields;
-    if (!selectedFields || selectedFields.length === 0) {
-      selectedFields = (await p.multiselect({
-        message: 'Select your professional field(s) to tailor skills & MCPs:',
-        options: CANONICAL_FIELDS.map((f) => ({
-          value: f,
-          label: f.replace(/-/g, ' ').toUpperCase(),
-        })),
-        required: true,
-      })) as FieldId[];
-      if (p.isCancel(selectedFields)) {
-        p.cancel('Setup cancelled.');
-        process.exit(0);
-      }
-    }
-
-    // 4. Select Scope
-    let scope = options.scope;
-    if (!scope) {
-      scope = (await p.select({
-        message: 'Select installation scope:',
-        options: [
-          { value: 'global', label: 'Global (~/.claude/ - available across all projects)' },
-          { value: 'project', label: 'Project-local (./.claude/ and ./.mcp.json in current directory)' },
-        ],
-      })) as ScopeMode;
-      if (p.isCancel(scope)) {
-        p.cancel('Setup cancelled.');
-        process.exit(0);
-      }
-    }
+    const target = await this.resolveTarget(options.target);
+    const gateway = await this.resolveGateway(options.gateway);
+    const selectedFields = await this.resolveFields(options.fields);
+    const scope = await this.resolveScope(options.scope);
 
     const s = p.spinner();
 
     // Step A: Target Installer
     s.start(`Configuring Claude targets (${target})...`);
-    await this.claudeInstaller.install({ target, dryRun });
-    s.stop(`Target configuration complete (${target}).`);
+    const targetResult = await this.claudeInstaller.install({ target, dryRun });
+    if (!targetResult.success) {
+      this.failStep(
+        s,
+        `Target configuration failed (${target}).`,
+        targetResult.error || 'Unknown error installing Claude targets'
+      );
+    }
+    s.stop(
+      dryRun
+        ? `[dry-run] Target configuration preview complete (${target}).`
+        : `Target configuration complete (${target}).`
+    );
 
     // Step B: Gateway Configuration
     s.start(`Configuring routing gateway (${gateway})...`);
     try {
-      let gatewayResult;
-      if (gateway === 'omniroute') {
-        gatewayResult = await this.omnirouteInstaller.setup({ port: 4000, dryRun });
-      } else if (gateway === '9router') {
-        gatewayResult = await this.nineRouterInstaller.setup({ port: 4000, dryRun });
-      } else {
-        gatewayResult = await this.omnirouteInstaller.configureGatewayRoute('official', undefined, dryRun);
-      }
-
+      const gatewayResult = await this.configureGateway(gateway, dryRun);
       if (!gatewayResult.success) {
-        s.stop(pc.red(`Gateway configuration failed (${gateway}).`));
-        console.error(pc.red(gatewayResult.error || 'Unknown error configuring gateway'));
-        process.exit(1);
+        this.failStep(
+          s,
+          `Gateway configuration failed (${gateway}).`,
+          gatewayResult.error || 'Unknown error configuring gateway'
+        );
       }
-      s.stop(`Gateway route configured (${gateway}).`);
+      s.stop(
+        dryRun
+          ? `[dry-run] Gateway route preview complete (${gateway}).`
+          : `Gateway route configured (${gateway}).`
+      );
     } catch (err: unknown) {
-      s.stop(pc.red(`Gateway configuration failed (${gateway}).`));
-      console.error(pc.red(err instanceof Error ? err.message : String(err)));
-      process.exit(1);
+      this.failStep(s, `Gateway configuration failed (${gateway}).`, formatErrorMessage(err));
     }
 
     // Step C: Filter Registry Items
     const registry = this.loadRegistry();
     const relevantItems = registry.filter((item) =>
-      item.fields.some((f) => selectedFields!.includes(f))
+      item.fields.some((f) => selectedFields.includes(f))
     );
 
     // Step D: Install Skills & CLI-Anything Harnesses
     const skillItems = relevantItems.filter((i) => i.type === 'skill' || i.type === 'cli-anything');
     if (skillItems.length === 0) {
-      s.stop('No skills required for selected fields.');
+      p.log.info('No skills required for selected fields.');
     } else {
       s.start(`Installing ${skillItems.length} curated skills and harnesses...`);
       const installResult = await this.skillInstaller.installBatch(skillItems, {
         scope,
         dryRun,
         force: options.force,
-        concurrency: options.concurrency ?? 4,
-        onProgress: (p) => {
-          const bar = formatProgressBar(p.completed, p.total, 16);
+        concurrency: options.concurrency ?? DEFAULT_CONCURRENCY,
+        onProgress: (progress) => {
+          const bar = formatProgressBar(progress.completed, progress.total, 16);
           const currentLabel =
-            p.currentItem.length > 25 ? p.currentItem.slice(0, 22) + '...' : p.currentItem;
-          const statusText = `[${p.completed}/${p.total}] ${bar} ${currentLabel}`;
-          s.message(statusText);
+            progress.currentItem.length > 25
+              ? progress.currentItem.slice(0, 22) + '...'
+              : progress.currentItem;
+          s.message(`[${progress.completed}/${progress.total}] ${bar} ${currentLabel}`);
         },
       });
 
       const parts: string[] = [`${installResult.installed.length} ready`];
       if (installResult.cached.length > 0) parts.push(`${installResult.cached.length} cached`);
       if (installResult.failed.length > 0) parts.push(`${installResult.failed.length} failed`);
-      s.stop(`Skills configured: ${parts.join(', ')}.`);
+      s.stop(
+        dryRun
+          ? `[dry-run] Skills preview complete: ${parts.join(', ')}.`
+          : `Skills configured: ${parts.join(', ')}.`
+      );
 
       if (installResult.failed.length > 0 && !dryRun) {
         console.log(pc.yellow(`\n  ▲ ${installResult.failed.length} skills could not be installed:`));
-        for (const f of installResult.failed.slice(0, 5)) {
-          console.log(pc.dim(`    - ${f.item}: ${f.error.split('\n')[0]}`));
+        for (const failure of installResult.failed.slice(0, 5)) {
+          console.log(pc.dim(`    - ${failure.item}: ${failure.error.split('\n')[0]}`));
         }
         if (installResult.failed.length > 5) {
           console.log(pc.dim(`    ...and ${installResult.failed.length - 5} more`));
@@ -193,28 +255,52 @@ export class WizardRunner {
     }
 
     // Step E: Merge MCP Servers
-    const mcpItems = relevantItems.filter((i) => i.type === 'mcp' && i.mcpConfig);
-    const mcpDict: Record<string, any> = {};
-    for (const item of mcpItems) {
-      mcpDict[item.id] = item.mcpConfig;
+    const mcpDict: Record<string, MCPServerConfig> = {};
+    for (const item of relevantItems) {
+      if (item.type === 'mcp' && item.mcpConfig) {
+        mcpDict[item.id] = item.mcpConfig;
+      }
     }
+    const mcpCount = Object.keys(mcpDict).length;
     const configPaths = this.detector.resolveConfigPaths(scope);
-    s.start(`Merging ${Object.keys(mcpDict).length} MCP servers into configuration...`);
-    await this.mcpMerger.mergeServers(configPaths.claudeCodeSettings, mcpDict, { dryRun });
+
+    s.start(`Merging ${mcpCount} MCP servers into configuration...`);
+    const mergeTargets = [configPaths.claudeCodeSettings];
     if (target === 'desktop' || target === 'both') {
-      await this.mcpMerger.mergeServers(configPaths.claudeDesktopConfig, mcpDict, { dryRun });
+      mergeTargets.push(configPaths.claudeDesktopConfig);
     }
-    s.stop(`Merged ${Object.keys(mcpDict).length} MCP servers.`);
+
+    for (const targetPath of mergeTargets) {
+      const mergeResult = await this.mcpMerger.mergeServers(targetPath, mcpDict, { dryRun });
+      if (!mergeResult.success) {
+        this.failStep(
+          s,
+          `Failed to merge MCP servers into ${targetPath}.`,
+          mergeResult.error || 'Unknown error merging MCP configuration'
+        );
+      }
+    }
+    s.stop(
+      dryRun
+        ? `[dry-run] Would merge ${mcpCount} MCP servers.`
+        : `Merged ${mcpCount} MCP servers.`
+    );
 
     // Step F: Generate CLAUDE.md
-    s.start(`Generating tailored CLAUDE.md blueprint...`);
+    s.start('Generating tailored CLAUDE.md blueprint...');
     await this.claudeMdGenerator.writeToFile(configPaths.claudeMd, selectedFields, dryRun);
-    s.stop(`CLAUDE.md created at ${configPaths.claudeMd}`);
+    s.stop(
+      dryRun
+        ? `[dry-run] Would write CLAUDE.md to ${configPaths.claudeMd}`
+        : `CLAUDE.md created at ${configPaths.claudeMd}`
+    );
 
     p.outro(
       pc.bold(
         pc.green(
-          ` Setup successfully completed! Claude is now tailored for: ${selectedFields.join(', ')}`
+          dryRun
+            ? ` Dry-run complete! Would tailor Claude for: ${selectedFields.join(', ')}`
+            : ` Setup successfully completed! Claude is now tailored for: ${selectedFields.join(', ')}`
         )
       )
     );

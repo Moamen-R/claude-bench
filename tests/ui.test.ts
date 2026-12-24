@@ -94,4 +94,21 @@ describe('UI Utilities and Formatters', () => {
     expect(bar100).toContain('100%');
     expect(bar100).toContain('██████████');
   });
+
+  it('displays 9router gateway accurately in summary table', () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    printSummaryTable({
+      target: 'cli',
+      gateway: '9router',
+      fields: ['ai-ml'],
+      scope: 'global',
+      installedCount: 50,
+    });
+
+    const combined = logSpy.mock.calls.map((args) => stripAnsi(args.join(' '))).join('\n');
+    expect(combined).toContain('9router AI Gateway');
+    expect(combined).not.toContain('Official Anthropic');
+    logSpy.mockRestore();
+  });
 });

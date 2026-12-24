@@ -55,4 +55,33 @@ describe('BackupManager', () => {
     const restoredContent = await fs.readFile(tempTargetFile, 'utf8');
     expect(JSON.parse(restoredContent)).toEqual({ mcpServers: { oldServer: {} } });
   });
+
+  it('creates unique snapshots even when backing up files concurrently', async () => {
+    const otherDir = path.join(tempBaseDir, 'other');
+    await fs.mkdir(otherDir, { recursive: true });
+    const sameBasenameFile = path.join(otherDir, 'settings.json');
+    await fs.writeFile(sameBasenameFile, JSON.stringify({ source: 'other' }, null, 2));
+
+    const manager = new BackupManager(backupDir);
+    const [first, second] = await Promise.all([
+      manager.createBackup(tempTargetFile),
+      manager.createBackup(sameBasenameFile),
+    ]);
+
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+    expect(first!.id).not.toBe(second!.id);
+    expect(first!.backupPath).not.toBe(second!.backupPath);
+    expect(JSON.parse(await fs.readFile(second!.backupPath, 'utf8'))).toEqual({ source: 'other' });
+  });
+
+  it('rejects rollback when backup file fails integrity check', async () => {
+    const manager = new BackupManager(backupDir);
+    const record = await manager.createBackup(tempTargetFile);
+    expect(record).not.toBeNull();
+
+    // Tamper with the stored backup payload
+    await fs.writeFile(record!.backupPath, '{"tampered":true}', 'utf8');
+    await expect(manager.rollbackLatest()).rejects.toThrow('Backup integrity check failed');
+  });
 });

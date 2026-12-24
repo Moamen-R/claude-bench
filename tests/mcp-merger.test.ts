@@ -91,4 +91,17 @@ describe('MCPConfigMerger', () => {
     const snapshots = await backupManager.listSnapshots();
     expect(snapshots.length).toBe(0);
   });
+
+  it('refuses to overwrite malformed JSON and creates no backup', async () => {
+    await fs.writeFile(targetConfigFile, '{ invalid json', 'utf8');
+    const merger = new MCPConfigMerger(backupManager);
+    const result = await merger.mergeServers(targetConfigFile, {
+      postgres: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-postgres'] },
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Failed to parse existing MCP config JSON');
+    expect(await fs.readFile(targetConfigFile, 'utf8')).toBe('{ invalid json');
+    expect(await backupManager.listSnapshots()).toHaveLength(0);
+  });
 });

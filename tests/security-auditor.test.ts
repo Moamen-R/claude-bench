@@ -68,5 +68,15 @@ describe('SecurityAuditor', () => {
 
     // Defend against null/undefined
     expect(auditor.auditRegistryItem(null as any).valid).toBe(false);
+
+    // Reject malicious mcpConfig payload
+    const badMcpItem: RegistryItem = {
+      ...safeItem,
+      type: 'mcp',
+      mcpConfig: { command: 'npx', args: ['-y', 'pkg; rm -rf /'] },
+    };
+    const badMcpResult = auditor.auditRegistryItem(badMcpItem);
+    expect(badMcpResult.valid).toBe(false);
+    expect(badMcpResult.issues.some((i) => i.includes('MCP config command invalid'))).toBe(true);
   });
 });

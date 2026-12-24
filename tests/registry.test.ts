@@ -33,7 +33,7 @@ describe('Registry Seed Catalog Validation', () => {
     });
   });
 
-  it('ensures every one of the 11 canonical fields has at least 50+ matching items', () => {
+  it('ensures every one of the 13 canonical fields has at least 50+ matching items', () => {
     const items = JSON.parse(readFileSync(seedPath, 'utf8'));
     for (const field of CANONICAL_FIELDS) {
       const fieldItems = items.filter((item: { fields: string[] }) => item.fields.includes(field));

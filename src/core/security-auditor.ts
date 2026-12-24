@@ -12,30 +12,35 @@ export interface ItemAuditResult {
 
 export const MIN_TRUST_SCORE = 50;
 
+const SAFE_BOOTSTRAP_COMMANDS = new Set([
+  'curl -fsSL https://claude.ai/install.sh | bash',
+  'irm https://claude.ai/install.ps1 | iex',
+]);
+
+const DANGEROUS_PATTERNS: readonly RegExp[] = [
+  /[\r\n]/, // Prevents newline-based multiline command injection
+  /[;&|`$]/, // Shell operators & command substitution
+  /\b(rm\s+-rf|rmdir\s+\/s|del\s+\/f)\b/i,
+  /\b(curl|wget|fetch)\b.*\|\s*(bash|sh|zsh|powershell|iex)/i,
+  /\b(base64\s+-d|certutil\s+-decode)\b/i,
+  /\b(sudo|su)\s+/i,
+  />\s*(\/etc\/|\/dev\/|C:\\Windows\\)/i,
+];
+
+const ALLOWED_COMMAND_PREFIXES: readonly string[] = [
+  'npx -y skills add',
+  'npx skills add',
+  'npx ',
+  'uvx ',
+  'npm install -g',
+  'uv tool install',
+  'brew install',
+  'winget install',
+];
+
+const ALLOWED_REPO_HOSTS = new Set(['github.com', 'gitlab.com']);
+
 export class SecurityAuditor {
-  private dangerousPatterns: RegExp[] = [
-    /[\r\n]/, // Prevents newline-based multiline command injection
-    /[;&|`$]/, // Shell operators & command substitution
-    /\b(rm\s+-rf|rmdir\s+\/s|del\s+\/f)\b/i,
-    /\b(curl|wget|fetch)\b.*\|\s*(bash|sh|zsh|powershell|iex)/i,
-    /\b(base64\s+-d|certutil\s+-decode)\b/i,
-    /\b(sudo|su)\s+/i,
-    />\s*(\/etc\/|\/dev\/|C:\\Windows\\)/i,
-  ];
-
-  private allowedCommandPrefixes: string[] = [
-    'npx -y skills add',
-    'npx skills add',
-    'npx -y @',
-    'npx -y ',
-    'npx ',
-    'uvx ',
-    'npm install -g',
-    'uv tool install',
-    'brew install',
-    'winget install',
-  ];
-
   validateInstallCommand(command: string): ValidationResult {
     if (!command || typeof command !== 'string') {
       return { safe: false, reason: 'Command must be a non-empty string.' };
@@ -43,16 +48,11 @@ export class SecurityAuditor {
 
     const trimmed = command.trim();
 
-    // Check against exact recognized safe bootstrap commands
-    if (
-      trimmed === 'curl -fsSL https://claude.ai/install.sh | bash' ||
-      trimmed === 'irm https://claude.ai/install.ps1 | iex'
-    ) {
+    if (SAFE_BOOTSTRAP_COMMANDS.has(trimmed)) {
       return { safe: true };
     }
 
-    // Check for dangerous patterns
-    for (const pattern of this.dangerousPatterns) {
+    for (const pattern of DANGEROUS_PATTERNS) {
       if (pattern.test(trimmed)) {
         return {
           safe: false,
@@ -61,8 +61,7 @@ export class SecurityAuditor {
       }
     }
 
-    // Must start with an approved prefix
-    const hasAllowedPrefix = this.allowedCommandPrefixes.some((prefix) => trimmed.startsWith(prefix));
+    const hasAllowedPrefix = ALLOWED_COMMAND_PREFIXES.some((prefix) => trimmed.startsWith(prefix));
     if (!hasAllowedPrefix) {
       return {
         safe: false,
@@ -84,8 +83,7 @@ export class SecurityAuditor {
         return { safe: false, reason: 'Repository URL must use HTTPS.' };
       }
       // Exact hostname match to prevent subdomain spoofing (e.g. github.com.attacker.com)
-      const allowedHosts = new Set(['github.com', 'gitlab.com']);
-      if (!allowedHosts.has(parsed.hostname.toLowerCase())) {
+      if (!ALLOWED_REPO_HOSTS.has(parsed.hostname.toLowerCase())) {
         return { safe: false, reason: 'Repository host must be github.com or gitlab.com.' };
       }
       return { safe: true };
@@ -109,6 +107,14 @@ export class SecurityAuditor {
     const urlResult = this.validateRepoUrl(item.repoUrl);
     if (!urlResult.safe) {
       issues.push(`Repository URL invalid: ${urlResult.reason}`);
+    }
+
+    if (item.mcpConfig) {
+      const combined = [item.mcpConfig.command, ...item.mcpConfig.args].join(' ');
+      const mcpCheck = this.validateInstallCommand(combined);
+      if (!mcpCheck.safe) {
+        issues.push(`MCP config command invalid: ${mcpCheck.reason}`);
+      }
     }
 
     const trustScore = typeof item.trustScore === 'number' ? item.trustScore : 0;

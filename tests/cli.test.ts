@@ -32,4 +32,8 @@ describe('CLI Commands Interface', () => {
     expect(switchCmd).toBeDefined();
     expect(switchCmd?.description()).toContain('9router');
   });
+
+  it('reports accurate canonical field count in program description', () => {
+    expect(program.description()).toContain('13 professional fields');
+  });
 });

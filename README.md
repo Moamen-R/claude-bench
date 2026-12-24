@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/Moamen-R/claude-forge/master/assets/logo.svg" alt="claude-bench logo" width="520" />
+<img src="https://raw.githubusercontent.com/Moamen-R/claude-bench/master/assets/logo.svg" alt="claude-bench logo" width="520" />
 
 <br />
 <br />
@@ -14,7 +14,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](./LICENSE)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=flat-square)](./CONTRIBUTING.md)
 
-[Quick Start](#-quick-start) • [Key Features](#-key-features) • [Domain Presets](#-11-domain-presets) • [CLI Reference](#-cli-commands-reference) • [Architecture](#-architecture-overview)
+[Quick Start](#-quick-start) • [Key Features](#-key-features) • [Domain Presets](#-13-domain-presets) • [CLI Reference](#-cli-commands-reference) • [Architecture](#-architecture-overview)
 
 </div>
 
@@ -33,7 +33,7 @@ npm install -g claude-bench
 ```
 
 ### Prerequisites
-- **Node.js** `>= 18.18.0`
+- **Node.js** `>= 20.0.0`
 - **Git** `>= 2.30.0`
 - Supported OS: **macOS** (`darwin`), **Linux**, **Windows** (`win32` / **WSL2**)
 
@@ -159,7 +159,7 @@ src/
 ├── generators/
 │   └── claude-md-generator.ts    # Composable multi-domain CLAUDE.md synthesizer
 └── registry/
-    ├── registry.seed.json        # Curated 640+ item catalog across 11 fields
+    ├── registry.seed.json        # Curated 750+ item catalog across 13 fields
     └── scrapling-sync.ts         # Scrapling MCP live marketplace sync client
 ```
 

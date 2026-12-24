@@ -198,4 +198,20 @@ describe('SkillInstaller', () => {
     expect(result.failed[0].item).toBe('broken-item');
     expect(result.installed).toHaveLength(0);
   });
+
+  it('does not append skills flags to unrelated npx commands mentioning skills', () => {
+    const otherItem: RegistryItem = {
+      id: 'other-npx',
+      name: 'Other NPX Tool',
+      type: 'skill',
+      fields: ['fullstack'],
+      repoUrl: 'https://github.com/foo/other',
+      installCommand: 'npx -y some-tool --topic skills',
+      description: 'Non-skills CLI tool',
+      stars: 10,
+      trustScore: 90,
+    };
+    const built = installer.buildInstallArgs(otherItem, { scope: 'global' });
+    expect(built.args).not.toContain('-g');
+  });
 });

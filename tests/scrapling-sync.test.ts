@@ -81,4 +81,12 @@ describe('ScraplingSyncEngine', () => {
     const updated = JSON.parse(await fs.readFile(tempSeedPath, 'utf8'));
     expect(updated).toHaveLength(1);
   });
+
+  it('throws on corrupted existing seed file instead of overwriting it', async () => {
+    await fs.writeFile(tempSeedPath, '{ corrupted', 'utf8');
+    const engine = new ScraplingSyncEngine(tempSeedPath);
+
+    await expect(engine.loadExisting()).rejects.toThrow();
+    expect(await fs.readFile(tempSeedPath, 'utf8')).toBe('{ corrupted');
+  });
 });

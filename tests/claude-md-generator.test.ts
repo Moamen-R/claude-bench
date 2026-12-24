@@ -20,7 +20,7 @@ describe('ClaudeMdGenerator', () => {
     expect(md).toContain('Next.js');
   });
 
-  it('covers all 11 fields with dedicated sections', () => {
+  it('covers all 13 canonical fields with dedicated sections', () => {
     const allFields = [
       'fullstack',
       'cybersecurity',
@@ -33,6 +33,8 @@ describe('ClaudeMdGenerator', () => {
       'backend-dev',
       'frontend-dev',
       'software-eng',
+      'data-engineering',
+      'ai-ml',
     ] as const;
 
     const md = generator.generate([...allFields]);
@@ -47,5 +49,13 @@ describe('ClaudeMdGenerator', () => {
     expect(md).toContain('Backend Developer');
     expect(md).toContain('Front-End Developer');
     expect(md).toContain('Software Engineer');
+    expect(md).toContain('Data Analyst & Engineering');
+    expect(md).toContain('Machine Learning & AI');
+  });
+
+  it('deduplicates repeated fields in generated output', () => {
+    const md = generator.generate(['fullstack', 'fullstack', 'ai-ml', 'ai-ml']);
+    expect(md.match(/### Full Stack Web Developer Guidelines/g)).toHaveLength(1);
+    expect(md.match(/### Machine Learning & AI Engineering Guidelines/g)).toHaveLength(1);
   });
 });

@@ -1,6 +1,10 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import { BackupManager } from '../core/backup-manager.js';
+import {
+  formatErrorMessage,
+  isPlainObject,
+  readJsonObject,
+  writeJsonAtomic,
+} from '../core/fs-utils.js';
 import type { MCPServerConfig } from '../core/schema.js';
 
 export interface MergeOptions {
@@ -16,7 +20,7 @@ export interface MergeResult {
 }
 
 export class MCPConfigMerger {
-  constructor(private backupManager: BackupManager = new BackupManager()) {}
+  constructor(private readonly backupManager: BackupManager = new BackupManager()) {}
 
   async mergeServers(
     targetFilePath: string,
@@ -36,31 +40,28 @@ export class MCPConfigMerger {
     }
 
     try {
-      // 1. Atomic backup of target config if it exists
-      await this.backupManager.createBackup(targetFilePath);
-
-      // 2. Read existing content or initialize
-      let config: Record<string, any> = {};
-      try {
-        const content = await fs.readFile(targetFilePath, 'utf8');
-        config = JSON.parse(content);
-      } catch {
-        config = {};
+      const existing = await readJsonObject(targetFilePath, 'MCP config JSON');
+      if (existing.exists && !existing.ok) {
+        return {
+          success: false,
+          targetPath: targetFilePath,
+          serversAdded: [],
+          dryRun: false,
+          error: existing.error,
+        };
       }
 
-      // 3. Ensure mcpServers object exists
-      if (!config.mcpServers || typeof config.mcpServers !== 'object') {
-        config.mcpServers = {};
-      }
+      const config = existing.data;
+      const mcpServers = isPlainObject(config.mcpServers) ? config.mcpServers : {};
+      config.mcpServers = mcpServers;
 
-      // 4. Lossless merge new servers
       for (const [name, serverDef] of Object.entries(newServers)) {
-        config.mcpServers[name] = serverDef;
+        mcpServers[name] = serverDef;
       }
 
-      // 5. Write back to disk
-      await fs.mkdir(path.dirname(targetFilePath), { recursive: true });
-      await fs.writeFile(targetFilePath, JSON.stringify(config, null, 2), 'utf8');
+      // Create backup only after validation passes and immediately before mutating.
+      await this.backupManager.createBackup(targetFilePath);
+      await writeJsonAtomic(targetFilePath, config);
 
       return {
         success: true,
@@ -68,13 +69,13 @@ export class MCPConfigMerger {
         serversAdded,
         dryRun: false,
       };
-    } catch (err: any) {
+    } catch (err: unknown) {
       return {
         success: false,
         targetPath: targetFilePath,
         serversAdded: [],
         dryRun,
-        error: err.message,
+        error: formatErrorMessage(err),
       };
     }
   }

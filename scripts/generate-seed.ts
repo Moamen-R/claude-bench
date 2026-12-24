@@ -121,7 +121,7 @@ hyperframesSkills.forEach((s) => {
 });
 
 // --------------------------------------------------------------------------
-// 2. DOMAIN SKILLS FOR THE REMAINING 10 FIELDS (>= 50 PER FIELD)
+// 2. DOMAIN SKILLS FOR THE REMAINING 12 FIELDS (>= 50 PER FIELD)
 // --------------------------------------------------------------------------
 
 const PROGRAMMING_FIELDS: FieldId[] = [
@@ -331,15 +331,6 @@ const catalog: SkillDef[] = [
     desc: 'Inspect in-memory keys, cache TTLs, and pub/sub streams.',
     type: 'mcp',
     mcpConfig: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-redis', 'redis://localhost:6379'] },
-  },
-  {
-    id: 'mcp-opencode-review',
-    name: 'OpenCode Review MCP',
-    ownerRepo: 'alibaba/open-code-review',
-    fields: ['software-eng', 'cybersecurity'],
-    desc: 'Automated code review, static analysis, and git diff checks.',
-    type: 'mcp',
-    mcpConfig: { command: 'npx', args: ['-y', '@alibaba/open-code-review', '--mcp'] },
   },
   {
     id: 'mcp-whisper',

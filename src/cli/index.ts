@@ -1,34 +1,98 @@
 import { Command } from 'commander';
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import pc from 'picocolors';
 import { loadRegistrySeed } from '../registry/registry-loader.js';
 import { WizardRunner } from './wizard.js';
-import { printBanner, printSummaryTable, printDoctorReport } from './ui.js';
+import { printBanner, printDoctorReport } from './ui.js';
 import { OSDetector } from '../core/os-detector.js';
 import { BackupManager } from '../core/backup-manager.js';
-import { OmniRouteInstaller, type OmniRouteSetupResult } from '../installers/omniroute-installer.js';
-import { NineRouterInstaller, type NineRouterSetupResult } from '../installers/ninerouter-installer.js';
+import { SecurityAuditor } from '../core/security-auditor.js';
+import { formatErrorMessage, readJsonObject, writeJsonAtomic } from '../core/fs-utils.js';
+import { OmniRouteInstaller } from '../installers/omniroute-installer.js';
+import { NineRouterInstaller } from '../installers/ninerouter-installer.js';
+import { DEFAULT_GATEWAY_PORT, type GatewaySetupResult } from '../installers/gateway-config.js';
 import { SkillInstaller } from '../installers/skill-installer.js';
 import { MCPConfigMerger } from '../installers/mcp-merger.js';
 import {
   CANONICAL_FIELDS,
-  type FieldId,
+  FieldIdSchema,
   GatewayModeSchema,
+  InstallationTargetSchema,
+  RegistryItemSchema,
+  ScopeModeSchema,
+  type FieldId,
   type GatewayMode,
   type InstallationTarget,
   type ScopeMode,
-  type RegistryItem,
 } from '../core/schema.js';
 import { CLI_VERSION } from './version.js';
 
 const program = new Command();
 const detector = new OSDetector();
 const backupManager = new BackupManager();
+const fieldCount = CANONICAL_FIELDS.length;
+
+function fail(message: string): never {
+  console.error(pc.red(message));
+  process.exit(1);
+}
+
+function parseScope(raw: string): ScopeMode {
+  const parsed = ScopeModeSchema.safeParse(raw);
+  if (!parsed.success) {
+    fail(`Invalid scope "${raw}". Must be one of: ${ScopeModeSchema.options.join(', ')}.`);
+  }
+  return parsed.data;
+}
+
+function parseFieldsList(raw: string): FieldId[] {
+  const tokens = raw
+    .split(',')
+    .map((f) => f.trim().toLowerCase())
+    .filter(Boolean);
+
+  if (tokens.length === 0) {
+    fail(`--fields must specify at least one valid field: ${CANONICAL_FIELDS.join(', ')}.`);
+  }
+
+  const invalid: string[] = [];
+  const valid: FieldId[] = [];
+  for (const token of tokens) {
+    const parsed = FieldIdSchema.safeParse(token);
+    if (!parsed.success) {
+      invalid.push(token);
+    } else if (!valid.includes(parsed.data)) {
+      valid.push(parsed.data);
+    }
+  }
+
+  if (invalid.length > 0) {
+    fail(
+      `Invalid field(s): ${invalid.join(', ')}. Must be among: ${CANONICAL_FIELDS.join(', ')}.`
+    );
+  }
+
+  return valid;
+}
+
+async function checkJsonConfigHealth(
+  name: string,
+  filePath: string
+): Promise<{ name: string; status: 'ok' | 'warn' | 'fail'; detail: string }> {
+  const result = await readJsonObject(filePath, name);
+  if (!result.exists) {
+    return { name, status: 'ok', detail: 'File does not exist yet (clean state)' };
+  }
+  if (!result.ok) {
+    return { name, status: 'fail', detail: 'CORRUPTED JSON syntax!' };
+  }
+  return { name, status: 'ok', detail: 'Valid JSON syntax' };
+}
 
 program
   .name('claude-bench')
-  .description('Production-grade CLI bootstrapper for Claude Code & Claude Desktop across 11 professional fields')
+  .description(
+    `Production-grade CLI bootstrapper for Claude Code & Claude Desktop across ${fieldCount} professional fields`
+  )
   .version(CLI_VERSION);
 
 // Command: init
@@ -46,33 +110,53 @@ program
   .action(async (opts) => {
     printBanner();
 
+    let target: InstallationTarget | undefined;
+    if (opts.target !== undefined) {
+      const parsed = InstallationTargetSchema.safeParse(opts.target);
+      if (!parsed.success) {
+        fail(
+          `Invalid target "${opts.target}". Must be one of: ${InstallationTargetSchema.options.join(', ')}.`
+        );
+      }
+      target = parsed.data;
+    } else if (opts.yes) {
+      target = 'both';
+    }
+
+    let gateway: GatewayMode | undefined;
+    if (opts.gateway !== undefined) {
+      const parsed = GatewayModeSchema.safeParse(opts.gateway);
+      if (!parsed.success) {
+        fail(
+          `Invalid gateway "${opts.gateway}". Must be one of: ${GatewayModeSchema.options.join(', ')}.`
+        );
+      }
+      gateway = parsed.data;
+    } else if (opts.yes) {
+      gateway = 'official';
+    }
+
     let fields: FieldId[] | undefined;
-    if (opts.fields) {
-      fields = opts.fields.split(',').map((f: string) => f.trim().toLowerCase()) as FieldId[];
+    if (opts.fields !== undefined) {
+      fields = parseFieldsList(String(opts.fields));
+    } else if (opts.yes) {
+      fields = ['fullstack'];
     }
 
-    if (opts.yes && !opts.target) opts.target = 'both';
-    if (opts.yes && !opts.gateway) opts.gateway = 'official';
-    if (opts.yes && (!fields || fields.length === 0)) fields = ['fullstack'];
-
-    if (opts.gateway && !GatewayModeSchema.safeParse(opts.gateway).success) {
-      console.error(
-        pc.red(`Invalid gateway "${opts.gateway}". Must be one of: ${GatewayModeSchema.options.join(', ')}.`)
-      );
-      process.exit(1);
-    }
-
-    const concurrency = Math.max(1, parseInt(opts.concurrency, 10) || 4);
+    const scope = parseScope(String(opts.scope));
+    const parsedConcurrency = Number(opts.concurrency);
+    const concurrency =
+      Number.isInteger(parsedConcurrency) && parsedConcurrency >= 1 ? parsedConcurrency : 4;
 
     const wizard = new WizardRunner();
     await wizard.run({
-      target: opts.target as InstallationTarget,
-      gateway: opts.gateway as GatewayMode,
+      target,
+      gateway,
       fields,
-      scope: opts.scope as ScopeMode,
-      dryRun: opts.dryRun,
-      yes: opts.yes,
-      force: opts.force,
+      scope,
+      dryRun: Boolean(opts.dryRun),
+      yes: Boolean(opts.yes),
+      force: Boolean(opts.force),
       concurrency,
     });
   });
@@ -85,24 +169,31 @@ program
   .action((opts) => {
     printBanner();
     const items = loadRegistrySeed();
-    const fieldFilter = opts.field?.trim().toLowerCase();
+    let fieldFilter: FieldId | undefined;
+    if (opts.field !== undefined) {
+      const parsed = FieldIdSchema.safeParse(String(opts.field).trim().toLowerCase());
+      if (!parsed.success) {
+        fail(`Invalid field "${opts.field}". Must be among: ${CANONICAL_FIELDS.join(', ')}.`);
+      }
+      fieldFilter = parsed.data;
+    }
 
     console.log(pc.bold(pc.cyan('=== Curated Claude Ecosystem Registry ===\n')));
 
-    CANONICAL_FIELDS.forEach((field) => {
-      if (fieldFilter && field !== fieldFilter) return;
+    for (const field of CANONICAL_FIELDS) {
+      if (fieldFilter && field !== fieldFilter) continue;
 
       const fieldItems = items.filter((i) => i.fields.includes(field));
       console.log(pc.bold(pc.yellow(`[Field: ${field.toUpperCase()}] (${fieldItems.length} items)`)));
 
-      fieldItems.forEach((item) => {
+      for (const item of fieldItems) {
         const typeTag = pc.magenta(`[${item.type.toUpperCase()}]`);
         const stars = pc.gray(`⭐ ${item.stars}`);
         console.log(`  ${typeTag} ${pc.bold(item.name)} (${item.id}) - ${stars}`);
         console.log(`     ${pc.dim(item.description)}`);
         console.log(`     ${pc.cyan(item.installCommand)}\n`);
-      });
-    });
+      }
+    }
   });
 
 // Command: add
@@ -111,77 +202,88 @@ program
   .description('Install a specific skill or MCP server by ID')
   .option('-s, --scope <scope>', 'global or project', 'global')
   .option('--dry-run', 'Simulate installation', false)
-  .action(async (id, opts) => {
+  .action(async (id: string, opts) => {
+    const scope = parseScope(String(opts.scope));
+    const dryRun = Boolean(opts.dryRun);
     const items = loadRegistrySeed();
     const match = items.find((i) => i.id.toLowerCase() === id.toLowerCase());
 
     if (!match) {
-      console.error(pc.red(`Item with ID "${id}" not found in registry. Run "claude-bench list" to view available items.`));
-      process.exit(1);
+      fail(
+        `Item with ID "${id}" not found in registry. Run "claude-bench list" to view available items.`
+      );
     }
 
     console.log(pc.cyan(`Installing ${match.name} (${match.id})...`));
     if (match.type === 'skill' || match.type === 'cli-anything') {
       const installer = new SkillInstaller(undefined, detector);
-      const res = await installer.installBatch([match], { scope: opts.scope, dryRun: opts.dryRun });
-      if (res.success) {
-        console.log(pc.green(` Successfully installed skill ${match.name}`));
-      } else {
-        console.error(pc.red(` Failed: ${res.failed[0]?.error}`));
+      const res = await installer.installBatch([match], { scope, dryRun });
+      if (!res.success) {
+        fail(` Failed: ${res.failed[0]?.error || 'Unknown error'}`);
       }
-    } else if (match.type === 'mcp' && match.mcpConfig) {
-      const merger = new MCPConfigMerger(backupManager);
-      const paths = detector.resolveConfigPaths(opts.scope);
-      await merger.mergeServers(paths.claudeCodeSettings, { [match.id]: match.mcpConfig }, { dryRun: opts.dryRun });
-      console.log(pc.green(` Successfully merged MCP server ${match.name}`));
+      console.log(pc.green(` Successfully installed skill ${match.name}`));
+      return;
     }
+
+    if (match.type === 'mcp' && match.mcpConfig) {
+      const merger = new MCPConfigMerger(backupManager);
+      const paths = detector.resolveConfigPaths(scope);
+      const res = await merger.mergeServers(
+        paths.claudeCodeSettings,
+        { [match.id]: match.mcpConfig },
+        { dryRun }
+      );
+      if (!res.success) {
+        fail(` Failed to merge MCP server ${match.name}: ${res.error || 'Unknown error'}`);
+      }
+      console.log(pc.green(` Successfully merged MCP server ${match.name}`));
+      return;
+    }
+
+    fail(`Item "${match.id}" (type: ${match.type}) does not have an automated installer.`);
   });
 
 // Command: switch-gateway
 program
   .command('switch-gateway <mode>')
   .description('Switch Claude Code gateway routing between official, omniroute, and 9router')
-  .option('-p, --port <port>', 'Gateway local port', '4000')
+  .option('-p, --port <port>', 'Gateway local port', String(DEFAULT_GATEWAY_PORT))
   .option('--dry-run', 'Preview changes without modifying settings.json', false)
-  .action(async (mode, opts) => {
-    if (!GatewayModeSchema.safeParse(mode).success) {
-      console.error(pc.red(`Mode must be one of: ${GatewayModeSchema.options.join(', ')}.`));
-      process.exit(1);
+  .action(async (mode: string, opts) => {
+    const parsedMode = GatewayModeSchema.safeParse(mode);
+    if (!parsedMode.success) {
+      fail(`Mode must be one of: ${GatewayModeSchema.options.join(', ')}.`);
     }
 
     const port = Number(opts.port);
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      console.error(pc.red(`Invalid port: ${opts.port}. Must be an integer between 1 and 65535.`));
-      process.exit(1);
+      fail(`Invalid port: ${opts.port}. Must be an integer between 1 and 65535.`);
     }
 
-    let res: NineRouterSetupResult | OmniRouteSetupResult;
+    const dryRun = Boolean(opts.dryRun);
+    let res: GatewaySetupResult;
     try {
-      if (mode === '9router') {
-        const installer = new NineRouterInstaller();
-        res = await installer.configureGatewayRoute('9router', port, opts.dryRun);
+      if (parsedMode.data === '9router') {
+        const installer = new NineRouterInstaller(undefined, backupManager);
+        res = await installer.configureGatewayRoute('9router', port, dryRun);
       } else {
-        const installer = new OmniRouteInstaller();
-        const gatewayPort = mode === 'official' ? undefined : port;
-        res = await installer.configureGatewayRoute(mode, gatewayPort, opts.dryRun);
+        const installer = new OmniRouteInstaller(undefined, backupManager);
+        const gatewayPort = parsedMode.data === 'official' ? undefined : port;
+        res = await installer.configureGatewayRoute(parsedMode.data, gatewayPort, dryRun);
       }
 
-      if (res.success) {
-        console.log(pc.green(` Successfully switched routing gateway to: ${pc.bold(mode)}`));
-        if (mode === 'omniroute' || mode === '9router') {
-          console.log(pc.cyan(`   ANTHROPIC_BASE_URL set to ${res.daemonUrl}`));
-        } else {
-          console.log(pc.cyan(`   ANTHROPIC_BASE_URL removed; official Anthropic endpoints active.`));
-        }
+      if (!res.success) {
+        fail(` Failed to switch gateway: ${res.error || 'Unknown error'}`);
+      }
+
+      console.log(pc.green(` Successfully switched routing gateway to: ${pc.bold(parsedMode.data)}`));
+      if (parsedMode.data === 'omniroute' || parsedMode.data === '9router') {
+        console.log(pc.cyan(`   ANTHROPIC_BASE_URL set to ${res.daemonUrl}`));
       } else {
-        console.error(pc.red(` Failed to switch gateway: ${res.error || 'Unknown error'}`));
-        process.exit(1);
+        console.log(pc.cyan('   ANTHROPIC_BASE_URL removed; official Anthropic endpoints active.'));
       }
     } catch (err: unknown) {
-      console.error(
-        pc.red(` Unexpected error switching gateway: ${err instanceof Error ? err.message : String(err)}`)
-      );
-      process.exit(1);
+      fail(` Unexpected error switching gateway: ${formatErrorMessage(err)}`);
     }
   });
 
@@ -192,74 +294,51 @@ program
   .action(async () => {
     printBanner();
 
-    const checks: Array<{ name: string; status: 'ok' | 'warn' | 'fail'; detail: string }> = [];
-
-    // Node.js
     const nodeVer = process.version;
-    const major = parseInt(nodeVer.replace('v', '').split('.')[0], 10);
-    checks.push({
-      name: 'Node.js Runtime',
-      status: major >= 20 ? 'ok' : 'fail',
-      detail: `${nodeVer} (Minimum: v20.0.0)`,
-    });
+    const major = parseInt(nodeVer.replace(/^v/, '').split('.')[0], 10);
 
-    // Git
-    const gitExists = await detector.checkCommandExists('git');
-    checks.push({
-      name: 'Git Version Control',
-      status: gitExists ? 'ok' : 'fail',
-      detail: gitExists ? 'Found on PATH' : 'Not found on PATH',
-    });
+    const [gitExists, claudeExists, omnirouteExists, nineRouterExists] = await Promise.all([
+      detector.checkCommandExists('git'),
+      detector.checkCommandExists('claude'),
+      detector.checkCommandExists('omniroute'),
+      detector.checkCommandExists('9router'),
+    ]);
 
-    // Claude Code CLI
-    const claudeExists = await detector.checkCommandExists('claude');
-    checks.push({
-      name: 'Claude Code CLI',
-      status: claudeExists ? 'ok' : 'warn',
-      detail: claudeExists ? 'Installed on PATH' : 'Not found on PATH (run "claude-bench init" to install)',
-    });
-
-    // OmniRoute
-    const omnirouteExists = await detector.checkCommandExists('omniroute');
-    checks.push({
-      name: 'OmniRoute CLI',
-      status: omnirouteExists ? 'ok' : 'warn',
-      detail: omnirouteExists ? 'Installed globally' : 'Not installed (optional for OmniRoute gateway)',
-    });
-
-    // 9router
-    const nineRouterExists = await detector.checkCommandExists('9router');
-    checks.push({
-      name: '9router CLI',
-      status: nineRouterExists ? 'ok' : 'warn',
-      detail: nineRouterExists ? 'Installed globally' : 'Not installed (optional for 9router gateway)',
-    });
-
-    // Config syntax check
     const paths = detector.resolveConfigPaths('global');
-    let settingsOk = true;
-    let settingsExists = false;
-    try {
-      const content = await fs.readFile(paths.claudeCodeSettings, 'utf8');
-      settingsExists = true;
-      JSON.parse(content);
-    } catch (err: unknown) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-        settingsExists = true;
-        settingsOk = false;
-      }
-    }
-    checks.push({
-      name: 'Claude Settings JSON Syntax',
-      status: settingsOk ? 'ok' : 'fail',
-      detail: settingsExists
-        ? settingsOk
-          ? 'Valid JSON syntax'
-          : 'CORRUPTED JSON syntax!'
-        : 'File does not exist yet (clean state)',
-    });
+    const [settingsCheck, desktopCheck] = await Promise.all([
+      checkJsonConfigHealth('Claude Settings JSON Syntax', paths.claudeCodeSettings),
+      checkJsonConfigHealth('Claude Desktop JSON Syntax', paths.claudeDesktopConfig),
+    ]);
 
-    printDoctorReport(checks);
+    printDoctorReport([
+      {
+        name: 'Node.js Runtime',
+        status: major >= 20 ? 'ok' : 'fail',
+        detail: `${nodeVer} (Minimum: v20.0.0)`,
+      },
+      {
+        name: 'Git Version Control',
+        status: gitExists ? 'ok' : 'fail',
+        detail: gitExists ? 'Found on PATH' : 'Not found on PATH',
+      },
+      {
+        name: 'Claude Code CLI',
+        status: claudeExists ? 'ok' : 'warn',
+        detail: claudeExists ? 'Installed on PATH' : 'Not found on PATH (run "claude-bench init" to install)',
+      },
+      {
+        name: 'OmniRoute CLI',
+        status: omnirouteExists ? 'ok' : 'warn',
+        detail: omnirouteExists ? 'Installed globally' : 'Not installed (optional for OmniRoute gateway)',
+      },
+      {
+        name: '9router CLI',
+        status: nineRouterExists ? 'ok' : 'warn',
+        detail: nineRouterExists ? 'Installed globally' : 'Not installed (optional for 9router gateway)',
+      },
+      settingsCheck,
+      desktopCheck,
+    ]);
   });
 
 // Command: rollback
@@ -269,11 +348,10 @@ program
   .action(async () => {
     try {
       const restored = await backupManager.rollbackLatest();
-      console.log(pc.green(` Successfully rolled back to latest backup:`));
+      console.log(pc.green(' Successfully rolled back to latest backup:'));
       restored.forEach((r) => console.log(pc.cyan(`  • Restored: ${r}`)));
-    } catch (err: any) {
-      console.error(pc.red(`Rollback failed: ${err.message}`));
-      process.exit(1);
+    } catch (err: unknown) {
+      fail(`Rollback failed: ${formatErrorMessage(err)}`);
     }
   });
 
@@ -282,16 +360,18 @@ program
   .command('export [file]')
   .description('Export current setup profile into a shareable JSON lockfile')
   .action(async (file = 'claude-profile.json') => {
-    const profile = {
-      version: CLI_VERSION,
-      exportedAt: new Date().toISOString(),
-      platform: detector.getPlatform(),
-      configPaths: detector.resolveConfigPaths('global'),
-    };
-    const resolvedPath = path.resolve(file);
-    await fs.mkdir(path.dirname(resolvedPath), { recursive: true });
-    await fs.writeFile(resolvedPath, JSON.stringify(profile, null, 2), 'utf8');
-    console.log(pc.green(` Setup profile exported to ${pc.bold(file)}`));
+    try {
+      const profile = {
+        version: CLI_VERSION,
+        exportedAt: new Date().toISOString(),
+        platform: detector.getPlatform(),
+        configPaths: detector.resolveConfigPaths('global'),
+      };
+      await writeJsonAtomic(file, profile);
+      console.log(pc.green(` Setup profile exported to ${pc.bold(file)}`));
+    } catch (err: unknown) {
+      fail(`Export failed: ${formatErrorMessage(err)}`);
+    }
   });
 
 // Command: sync
@@ -300,7 +380,30 @@ program
   .description('Synchronize and verify skill registry catalog')
   .action(() => {
     const items = loadRegistrySeed();
-    console.log(pc.green(` Registry synchronized successfully. ${items.length} verified items active across all 11 fields.`));
+    const auditor = new SecurityAuditor();
+    const issues: string[] = [];
+
+    for (const item of items) {
+      const schemaResult = RegistryItemSchema.safeParse(item);
+      if (!schemaResult.success) {
+        issues.push(`${item.id || 'unknown'}: schema validation failed`);
+        continue;
+      }
+      const auditResult = auditor.auditRegistryItem(schemaResult.data);
+      if (!auditResult.valid) {
+        issues.push(`${schemaResult.data.id}: ${auditResult.issues.join('; ')}`);
+      }
+    }
+
+    if (issues.length > 0) {
+      fail(`Registry verification failed (${issues.length} issue(s)):\n  - ${issues.slice(0, 10).join('\n  - ')}`);
+    }
+
+    console.log(
+      pc.green(
+        ` Registry synchronized successfully. ${items.length} verified items active across all ${fieldCount} fields.`
+      )
+    );
   });
 
 export { program };
